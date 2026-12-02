@@ -1,0 +1,130 @@
+READING THE AntiqSQL SOURCE - A GUIDE FOR MAKING CHANGES BY HAND
+=============================================================
+Written 2026-12-01.  Companion files: MEMMAP.TXT (every address), fileformat.txt
+(file layouts), CLAUDE.md (design decisions and history).  antiqsql.lst (the MADS
+listing) is the authority on where any label ended up.
+
+
+1. HOW ONE STATEMENT FLOWS THROUGH THE PROGRAM
+----------------------------------------------
+  ANTIQSQL.ASM  PROMPT        print "SQL>", read a line into INBUF ($5000)
+             DLM_PRECHK    lines starting with . PRINT/PAUSE/VACUUM/DRIVE/TEMP/
+                           IMPORT are handled on the raw text (ENGSCR.ASM)
+  TOKCORE    TOKRUN        INBUF -> TOKBUF ($5100): 4-byte token records
+                           [type, sub, start (1-based in INBUF), length]
+  AntiqSQL      (.cmd lines)  other meta-commands -> DOMETA (META.ASM)
+  PARSE.ASM  PARSE         tokens -> the plan at $5300 (PL_CMD, PL_TABS,
+                           PL_COLS ...) and expression bytecode in PL_CODE
+  ENGINE.ASM ENGINE        dispatches on PL_CMD to ECREATE, EDROP, EINSERT,
+                           EI_SELECT, EDELETE, EUPDATE
+  any error                parser: PERR / PERRM print and return to PROMPT;
+                           engine: EERR closes files, resets the stack to the
+                           level saved on entry (ESAVED) and returns C=1, A =
+                           EM_ error code; ENG_EMSG prints it.
+.LOAD scripts (META.ASM DOLOAD) read the file on IOCB #2 and run each
+statement through the same TOKRUN -> PARSE -> ENGINE path.
+
+A SELECT, roughly:
+  EI_SELECT (ENGSELECT) loads the schema(s), sets up the projection
+  (ES_*, EX_SETUP for expressions, OB_SETUP for ORDER BY / GROUP BY), then
+  scans the .DAT file row by row into READBUF (a join: EJ_RUN in ENGJOIN),
+  evaluates WHERE (EW_EVAL in ENGWHERE), projects matching rows into PROJBUF,
+  and flushes PROJBUF to SQLTEMP.DAT (sorted and merged if ORDER BY).  At the
+  end it reads the result file back and prints it (or writes OUTFILE, or
+  appends to a table for INSERT ... SELECT).
+
+
+2. MEMORY IN ONE PARAGRAPH
+--------------------------
+Three code segments: main code $2800-$4FFF (nearly full), static data
+$5E00-$60FF, and the "third segment" $6100-$97FF where most features live
+(also nearly full).  Work buffers sit between ($5000-$5DFF) and above
+($9800-$BBFF).  Zero page $80-$CA is ours; $D4-$FF belongs to the floating
+point ROM and is destroyed by any FP call.  If you need code room, move
+OBPL/OBPH/MRGBUF up and shrink PRIBUF (ENGORDER.ASM / ENGJOIN.ASM equates)
+and change the guard in ANTIQSQL.ASM; see MEMMAP.TXT.
+
+
+3. 6502 IDIOMS YOU WILL SEE EVERYWHERE
+--------------------------------------
+Comparisons (unsigned):
+    CMP #10        sets C=1 if A >= 10, C=0 if A < 10, Z=1 if A = 10
+    BCC less       branch if A < value
+    BCS ge         branch if A >= value
+    BEQ / BNE      equal / not equal
+  "A > value" is usually written as: CMP #value / BEQ no / BCS yes.
+
+Signed numbers (INT columns are signed 16-bit): BMI / BPL test bit 7 of the
+last result (negative / positive).  A 16-bit value is negated with
+    SEC / LDA #0 / SBC lo / STA lo / LDA #0 / SBC hi / STA hi
+
+16-bit add and subtract (low byte first; the carry links the bytes):
+    CLC / LDA lo / ADC #n / STA lo / BCC + / INC hi      ; add 8-bit n
+    SEC / LDA lo / SBC xlo / STA lo / LDA hi / SBC xhi / STA hi
+
+Pointers: two zero-page bytes (lo, hi).  (ptr),Y reads ptr + Y.  Most
+routines keep a pointer in ZP and walk Y across a record.
+
+Lo/hi tables: an address is split into two tables, e.g.
+    LDA ENGMSGLO,X / LDY ENGMSGHI,X      ; A/Y = pointer to message X
+  and "A = lo, Y = hi" is the house convention for passing an address.
+  Jump tables do the same then JMP (vector).
+
+Flags as return values: most routines return C=1 for error/"found"/"yes"
+(the header says which).  CIO wrappers return the CIO status in A/Y with N
+set: BMI right after the JSR means "CIO error".
+
+PHA / PLA save a byte on the stack.  PLA / PLA with nothing pushed before
+drops the caller's return address: the routine will not return to that
+caller (it JMPs somewhere else instead).  TSX / TXS save and restore the
+whole stack depth (EERR, DLM_CALLMETA).
+
+Branch range: a branch reaches only -128..+127 bytes.  Where a target is far
+away you will see
+    BNE skip / JMP far / skip:          ("BEQ far", but long range)
+  and "BNE label" right after a load that is known non-zero is used as a
+  2-byte unconditional jump.
+
+Loops count with X or Y: LDX #0 / loop: ... / INX / CPX limit / BNE loop.
+
+
+4. ATARI OS PIECES THE CODE USES
+--------------------------------
+CIO (all file and screen I/O): fill an IOCB ($0340 + 16 * channel: ICCOM
+command, ICBAL/H buffer address, ICBLL/H length, ICAX1/2 aux bytes), put
+channel*16 in X, JSR CIOV ($E456).  Status comes back in Y (and ICSTA);
+negative = error.  Commands: 3 OPEN (aux1 4 read, 8 write, 9 append, 12
+update, 6 directory), 12 CLOSE, 5 GET RECORD, 7 GET CHARS, 9 PUT RECORD,
+11 PUT CHARS, 33 DELETE, 37 POINT, 38 NOTE.  Status numbers: 136 end of
+file, 138 timeout, 144 device error, 162 disk full, 167 locked, 170 not found.
+
+Floating point ROM: AFP text -> FR0, FASC FR0 -> text, FADD/FSUB/FMUL/FDIV
+FR0 op FR1.  FR0 = $D4-$D9.  REAL values are 6-byte BCD in FR0 format.
+EW_FPCALL wraps every call and saves the zero page bytes we still need.
+
+ATASCII: $9B is end of line (Return).  Characters with bit 7 set are inverse
+video (and FASC marks its last digit that way).
+
+
+5. MADS NOTES
+-------------
+  icl 'FILE.ASM'     include (all labels are global across files)
+  dta c'TEXT',0      string bytes; dta <X,>X low / high byte of an address
+  NAME = $1234       equate (no code generated)
+  .if * > X / .error  segment guards: the build stops if code grows too far
+  no "A" suffix: ASL / LSR / ROL / ROR alone mean the accumulator
+  one statement per line (no ':' separators)
+Build (from Z:\HostDrive\SQL):  mads antiqsql.asm -o:..\antiqsql.xex -l:antiqsql.lst
+
+
+6. WHERE TO START FOR COMMON CHANGES
+-----------------------------------
+  new SQL keyword          KWTAB (ANTIQSQL.ASM static data) + K_ id in PARSE.ASM
+  new statement            PARSE.ASM jump table CMDLO/CMDHI + ENGINE dispatch
+  new dot command          ENGSCR.ASM (DLM_PRECHK for the prompt, DLM_GO /
+                           DLM_ISDEV for scripts) - raw text, not tokens
+  new scalar function      ENGFUNC.ASM tables (FN_NL/NH/NID, FN_MINA/MAXA,
+                           FN_JL/JH) + an FN_DO... evaluator + EXI_FN typing
+  new WHERE operator       PARSE.ASM (emit opcode) + ENGWHERE.ASM jump table
+  new error message        EM_ code in ENGINE.ASM + ENGMSGLO/HI in ANTIQSQL.ASM
+                           + the string (static data or third segment)

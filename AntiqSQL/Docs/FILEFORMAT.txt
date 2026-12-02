@@ -1,0 +1,168 @@
+ATARI SQL FILE FORMAT REFERENCE
+================================
+Revised 2026-12-01.  Tables, .LOAD scripts, .SCHEMA listings and INTO OUTFILE
+files live on the .DRIVE device; temp files on the .TEMP device (e.g. a
+RAMdisk).  Both default to H1: (Z:\HostDrive root, no folders).
+DOS names: at most 8 characters + 3-character extension.
+One pair of files per table: NAME.SCH (schema) and NAME.DAT (rows).
+
+
+NAME.SCH - Schema File
+-----------------------
+12-byte header + one 16-byte record per column.  At most 15 columns
+(12 + 15*16 = 252 bytes, inside the 255-byte schema read).
+
+HEADER (12 bytes):
+  Offset  Size  Field          Description
+  0       1     MAGIC0         'S'
+  1       1     MAGIC1         'Q'
+  2       1     VERSION        1
+  3       1     NCOL           number of columns (1-15)
+  4       1     NULL_BYTES     null bitmap bytes per row = ceil(NCOL/8)
+  5       1     STRIDE         row size: 1 (status) + NULL_BYTES + sum of sizes
+                               (at most 255)
+  6       2     ROWCOUNT       rows in NAME.DAT, little-endian, live AND
+                               deleted.  INSERT / INSERT..SELECT add to it,
+                               DELETE leaves it, .VACUUM resets it to the
+                               number of live rows.
+  8       2     NEXT_ID        last AUTO value issued, little-endian (starts
+                               0).  A NULL into an AUTO column stores
+                               NEXT_ID+1 and keeps it; an explicit value is
+                               stored as given and NEXT_ID is raised to it if
+                               larger.  .VACUUM does not change it.
+  10      2     RESERVED       0
+
+COLUMN RECORD (16 bytes each):
+  Offset  Size  Field          Description
+  0       10    NAME           uppercase, space-padded
+  10      1     TYPE           1 = INT, 2 = REAL, 3 = CHAR
+  11      1     SIZE           stored bytes: INT 2, REAL 6, CHAR(n) n+1
+  12      1     OFFSET         byte offset of the column FROM THE START OF THE
+                               ROW (the status byte is offset 0, so the first
+                               column is at 1 + NULL_BYTES)
+  13      1     FLAGS          bit 0 = AUTO (INT only)
+  14      2     RESERVED       0
+In memory SELECT also builds virtual records after the real ones (flag byte
+$80 = expression, $C0 = aggregate, [14]/[15] = aggregate slot / kind); those
+are never written to disk.  CREATE TABLE ... AS SELECT writes plain records
+(flags 0) built from them.
+
+
+NAME.DAT - Data File
+--------------------
+Fixed-length rows of STRIDE bytes, no header.  INSERT appends (CIO mode 9);
+DELETE and UPDATE rewrite rows in place (mode 12 + NOTE/POINT); .VACUUM
+rewrites the whole file.
+
+ROW (STRIDE bytes):
+  Offset        Size         Field     Description
+  0             1            STATUS    1 = live, 0 = deleted (by DELETE;
+                                       removed by .VACUUM)
+  1             NULL_BYTES   NULLMAP   bit (c AND 7) of byte 1 + c/8 set =
+                                       column c is NULL (its data bytes are 0)
+  1+NULL_BYTES  ...          DATA      columns at their OFFSETs
+
+Column data:
+  INT  : 2 bytes, signed little-endian
+  REAL : 6 bytes, Atari BCD float (FR0 format, written by AFP, shown by FASC)
+  CHAR : n+1 bytes: [len][chars][$00 padding to n]; len 0..n, longer values
+         are cut.  "HELLO" in CHAR(10) = 05 48 45 4C 4C 4F 00 00 00 00 00.
+         Nothing scans for terminators; len is the length.
+
+
+SELECT RESULT FILES (SQLTEMP.DAT and friends)
+---------------------------------------------
+Every SELECT writes its result rows to a temp file, then reads them back to
+display them (or, for INSERT/CREATE ... SELECT, to append them to the target).
+Files are rewritten each time and left on disk.
+  SQLTEMP.DAT  result (and the first ORDER BY run)
+  SQLTMP2.DAT  ORDER BY: merges ping-pong between SQLTEMP and SQLTMP2; the
+               result is whichever holds the last merge
+  SQLTMP3.DAT  GROUP BY: one row per group (phase 2), SQLTMP4.DAT is its
+  SQLTMP4.DAT  ORDER BY merge partner
+.VACUUM also uses SQLTEMP.DAT for its copy.
+
+RESULT ROW (DISP_STRIDE bytes):
+  Offset      Size      Field
+  0           2         ROW_NUM   source row number (diagnostic only; nothing
+                                  reads it back - DELETE/UPDATE use NOTE/POINT)
+  2           NB        NULLMAP   bit j = result column j is NULL
+  2+NB        ...       DATA      the columns, packed in order
+
+SELECT *:     NB = the table's NULL_BYTES; the row is the source row without
+              its status byte (column offsets = schema OFFSET + 1).
+Column list:  NB = ceil(ES_RCOL / 8); each column's bytes follow the previous
+              one's (sizes from its record: INT 2, REAL 6, CHAR width+1).
+              Expressions and aggregates use the type/width worked out for them.
+GROUP BY:     GROUP BY keys that are not selected are appended as hidden
+              columns after the visible ones (never displayed).  In the
+              phase-1 file an aggregate column holds the aggregate's ARGUMENT
+              for that row; the phase-2 file holds the final values.
+
+
+INTO OUTFILE FILES
+------------------
+SELECT ... INTO OUTFILE('name', TEXT|CSV) writes H1:NAME (name uppercased,
+as given - no extension added).  One header line of column names, then one
+line per row, lines ending CR LF.
+  TEXT  fields separated by one space; NULL written as NULL; values as the
+        screen shows them
+  CSV   fields separated by ','; CHAR values in double quotes with embedded
+        quotes doubled; NULL is an empty field
+
+
+CSV FILES FOR .IMPORT
+---------------------
+.IMPORT file table appends the rows of a CSV file (on the .DRIVE device) to an
+existing table.
+  Lines     end with ATASCII EOL ($9B), LF, or CR LF.  Blank lines are skipped.
+            Lines longer than 255 characters are cut.
+  Header    line 1 is skipped if its fields are exactly the column names
+            (any case), as INTO OUTFILE ... CSV writes them.
+  Fields    one per column, in order, separated by ','.  "..." quotes a field
+            ("" inside a quoted field = one ").  Spaces around a field are
+            dropped.  A field cannot span lines.
+  Values    empty field -> NULL (an AUTO column gets the next id);
+            "" -> empty string in a CHAR column, NULL in INT / REAL;
+            INT [+|-]digits in -32768..32767; REAL anything the FP ROM reads
+            completely (-3.5, 1E5); CHAR the text, cut to the column width.
+            An explicit AUTO value raises NEXT_ID.
+  Checking  every line is checked before anything is written.  The first bad
+            line stops the import with LINE n: NOT ENOUGH COLUMNS,
+            TOO MANY COLUMNS or TYPE MISMATCH IN col, and NOTHING IMPORTED.
+  Result    n ROWS IMPORTED; the .SCH row count and NEXT_ID are updated.
+So a table exported with INTO OUTFILE('x', CSV) imports back unchanged.
+
+
+SCRIPT FILES (.LOAD)
+--------------------
+Plain text.  SQL statements end with ';' and may span lines.  "--" starts a
+comment to the end of the line.  A line whose first character is '.' is a
+meta-command (.PRINT text, .PAUSE, .QUIT, .SCHEMA [t], .TOKENS, .VACUUM t,
+.DRIVE [dev], .TEMP [dev], .IMPORT file table)
+and ends at the end of the line; a ';' in it is plain text, '--' still starts a
+comment.  Nested .LOAD
+is refused.  CR, LF or ATASCII EOL line ends are all accepted.
+
+
+WORKED EXAMPLE
+--------------
+CREATE TABLE FAMILY (ID INT AUTO, NAME CHAR(10), TVSHOW CHAR(13));
+
+FAMILY.SCH header:   'S','Q',1,3,1,29, 0,0, 0,0, 0,0
+  STRIDE = 1 (status) + 1 (null byte) + 2 (ID) + 11 (NAME) + 14 (TVSHOW) = 29
+Column records:
+  "ID        " type 1 size 2  offset 2  flags 1 (AUTO)
+  "NAME      " type 3 size 11 offset 4  flags 0
+  "TVSHOW    " type 3 size 14 offset 15 flags 0
+
+INSERT INTO FAMILY VALUES (NULL, 'SIMPSONS', 'THE SIMPSONS');
+  NEXT_ID 0 -> 1, ROWCOUNT 0 -> 1.  FAMILY.DAT row:
+  byte 0      $01                         live
+  byte 1      $00                         no NULLs
+  bytes 2-3   $01 $00                     ID = 1
+  bytes 4-14  $08 "SIMPSONS" $00 $00      NAME
+  bytes 15-28 $0C "THE SIMPSONS" $00      TVSHOW
+
+DELETE FROM FAMILY WHERE ID = 1;   byte 0 becomes $00 (ROWCOUNT stays 1)
+.VACUUM FAMILY                     the row is dropped, ROWCOUNT = 0, NEXT_ID 1

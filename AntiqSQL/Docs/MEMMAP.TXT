@@ -1,0 +1,206 @@
+ANTIQSQL (ANTIQSQL.XEX) - MEMORY MAP
+=========================================
+Revised 2026-11-30 (after scalar functions).  Atari 130XE config in Altirra,
+BASIC ROM disabled, DOS 2.5.  Loaded with DOS "L" from H1:ANTIQSQL.XEX.
+Addresses of code labels float with code size: antiqsql.lst is authoritative.
+
+
+LOAD SEGMENTS (three, in ANTIQSQL.XEX)
+-----------------------------------
+$2800-~$4F22  Main code: AntiqSQL, TOKCORE, PARSE, ENGINE (+ ENGCREATE,
+              ENGINSERT, ENGUTIL, ENGSELECT, ENGWHERE), META.
+              MADS guard: must end below INBUF ($5000).  ~$E0 bytes free.
+              Only small hooks go here; new features go in the $6100 segment.
+$5E00-~$60A5  Static read-only data: KWTAB, TYNAMES, WHERE operator names,
+              shell messages, tokenizer errors, engine error tables.
+              MADS guard: must end below $6100.
+$6100-~$97DB  Third code segment: ENGJOIN, ENGREAL, ENGEXPR, ENGORDER, ENGOUTF,
+              ENGGROUP, ENGDEL, ENGSCR, ENGUPD, ENGVAC, ENGINSEL, ENGFUNC, ENGIMP
+              (in that order).  MADS guard: must end below OBPL ($9800).
+              ~$28 (36 bytes) free (2026-12-01): next feature needs a buffer move.
+Run address: START ($2800).
+
+
+ZERO PAGE ($0000-$00FF)
+-----------------------
+Rule: anything that must survive an FP ROM call (FASC/AFP/FADD...) lives in
+$80-$CA.  The FP ROM owns $D4-$FF.  With BASIC disabled $80-$CA is free.
+
+Shell (ANTIQSQL.ASM) -- $80-$92
+$80       CJ       plan display: bytecode index
+$81       PTOFF    PRTOK token offset; EFNAME scratch
+$82       SHOWTK   nonzero = list tokens before the plan
+$83/$84   MSGP     string pointer for OUTS; EFNAME / OF_WORD pointer
+$85       TP       LISTTOK token offset
+$86-$89   RTY RSB RST RLN   a token record (RST/RLN also OUTSRC input)
+$8A       OLEN     chars in OBUF
+$8B-$8D   DVAL DDIV DFLG    OUTDEC / OUTDEC16 scratch
+$8E       OUTY     OUTC saves Y here
+$8F-$92   CI CK CN CX       plan display
+
+Engine SELECT / WHERE (ENGINE.ASM) -- $93-$9D
+$93/$94   ES_PBUSED  PROJBUF fill count
+$95       ES_PSTRIDE projected row stride
+$96       ES_RCOL    projected column count (incl. hidden GROUP BY keys)
+$97/$98   ES_ROWNUM  source row counter
+$99       EWPC       expression bytecode PC
+$9A       EWSP       expression stack pointer (slots)
+$9B       ES_SCIIDX  display column iterator
+$9C/$9D   ES_PROJP   pointer into PROJBUF
+$9E       (free)
+
+Engine shared -- $9F-$A1
+$9F       EI_SZ      field size / offset scratch
+$A0/$A1   EI_LO EI_HI  16-bit scratch, ptr_b in string compare
+
+JOIN (ENGJOIN.ASM) -- $A2-$B1
+$A2/$A3   J_PP       current T1 row in PRIBUF (UPDATE..FROM too)
+$A4/$A5   J_SP       current T2 row in SECBUF; schema-merge source pointer
+$A6/$A7   J_PE       end of the T1 batch
+$A8/$A9   J_SE       end of the T2 batch
+$AA-$AD   J_T0-J_T3  scratch
+$AE-$B1   J_Q0-J_Q3  EJ_TOKEQ scratch
+
+ORDER BY (ENGORDER.ASM) -- $B2-$B5
+$B2/$B3   OB_PA      row A for OB_CMP
+$B4/$B5   OB_PB      row B for OB_CMP
+
+INSERT/CREATE ... SELECT (ENGINSEL.ASM) -- $B6-$B9
+$B6/$B7   IS_P       target column record
+$B8/$B9   IS_Q       second record (duplicate-name check)
+
+$BA/$BB   FASCP      start of the FASC string (copy of INBUFF; ENGSELECT, ENGFUNC)
+
+$BC-$CA   (free)
+
+Tokenizer + scratch -- $CB-$D1
+$CB/$CC   SRC        tokenizer source pointer; INSERT EI_SCHIDX/EI_SRST;
+                     EI_FINDTOK; WHERE-operator / function local pointer
+$CD/$CE   OUT        tokenizer output pointer; INSERT EI_SRLN/EI_VTOK, EI_DST
+$CF       IDX        tokenizer scan position
+$D0       SLEN       tokenizer source length (line length)
+$D1       OPOS       tokenizer write offset; LIKE star_vp
+$D2-$D5              WHERE operator scratch (MUL/DIV/LIKE), nothing live across
+
+Tokenizer -- $D4-$E1 (overlaps FP ZP; live only during TOKRUN)
+$D4/$D5 RETLO/RETHI, $D6/$D7 KP, $D8/$D9 WP, $DA COUNT, $DB TSUB,
+$DC TSTART, $DD TLEN, $DE KWID, $DF QCH, $E0/$E1 KWBASE
+
+Parser / engine -- $E2-$ED (INSIDE FP ZP)
+$E2 PT, $E3 PSP, $E4 DEPTH/ESAVED (engine saved SP), $E5 ETYPE, $E6 EVAL,
+$E7 EPOS, $E8 TMPA/EROW, $E9 TMPB/ENULL, $EA TMPC/ECOFF, $EB JT/ECIDX,
+$EC/$ED PVEC/EVEC (schema record pointer)
+EW_FPCALL saves/restores $E4 and $E8-$ED around every FP ROM call.
+
+FP ROM work area -- $D4-$FF
+FR0 $D4-$D9, FRE $DA-$DF, FR1 $E0-$E5, FR2 $E6-$EB, FRX $EC, EEXP $ED,
+NSIGN $EE, ESIGN $EF, FCHRFLG $F0, DIGRT $F1, CIX $F2, INBUFF $F3/$F4,
+ZTEMP1 $F5/$F6, ZTEMP4 $F7/$F8, ZTEMP3 $F9/$FA, RADFLG $FB, FLPTR $FC/$FD,
+FPTR2 $FE/$FF.
+
+
+OS AREAS USED
+-------------
+$02FC       CH       keyboard (NPTEST's key wait only)
+$0340-$03AF IOCB #0-#6 (below)
+$0580-$05FF LBUFF    FP text buffer: AFP input / FASC output (REAL display,
+                     REAL literals, || of a REAL), .PAUSE's input line
+
+
+CIO CHANNELS
+------------
+#0 $0340  E: screen editor (OS, always open)
+#1 $0350  engine file I/O: .SCH read/write, .DAT read / append (mode 9) /
+          update (mode 12 for DELETE, UPDATE), .SCHEMA directory, DROP's
+          delete; GROUP BY phase 2 reads the phase-1 file here
+#2 $0360  .LOAD script (open for the whole script)
+#3 $0370  SELECT result file: written during the scan, read for display;
+          VACUUM's copy; INSERT/CREATE ... SELECT reads the result here
+#4 $0380  JOIN / UPDATE..FROM: second table's .DAT, reopened per T1 batch
+#5 $0390  ORDER BY merge: reads the previous sorted file; .IMPORT reads the CSV
+#6 $03A0  INTO OUTFILE text file
+EERR closes #1, #4, #5, #6 (and the SELECT error paths close #3).
+
+
+BUFFERS $5000-$5DFF
+-------------------
+$5000-$50FF INBUF     input line / one .LOAD statement (raw text)
+$5100-$51FF TOKBUF    token records, 4 bytes each [type, sub, start, len]
+$5200-$52FF OBUF      output line (OUTC/FLUSH); OUTC keeps 2 bytes for EOL/CRLF
+$5300-$53D8 PLAN      parse plan (layout in PARSE.ASM):
+            PL_CMD, PL_FLAGS, PL_GROUP, PL_ORDER, PL_NCOL, PL_NVAL, PL_CLEN,
+            PL_WHERE, PL_NTAB, PL_TABS (4x4), PL_COLS (16x3), PL_VALS (16),
+            PL_CODE (128 bytes of bytecode, shared by select expressions,
+            aggregates, WHERE, ON, UPDATE SET)
+$53D9-$53DF pad
+$53E0-$53EF FNAME     "H1:NAME.EXT"+$9B
+$53F0-$53FB SCHBUF    CREATE header scratch
+$53FC-$540B (free)
+$540C-$541B ALIASTAB  (built by SELECT, unused by JOIN)
+$541C-$541F (free)
+$5420-$543F COLBUF    projection map COLBUF[j] = column record index (32);
+                      CREATE: one column record
+$5440-$549F AG_VAL    aggregate accumulators, 6 bytes x 16 slots
+$54A0-$54AF AG_CL     aggregate counts lo
+$54B0-$54BF AG_CH     aggregate counts hi
+$54C0-$54CF AG_NN     "value seen" flags
+$54D0-$54DF AG_POFF   CHAR MIN/MAX offset in AG_CPOOL
+$54E0-$54EF AG_REC    slot -> virtual column index
+$54F0-$54FF (free)
+$5500-$56FF EI_SCH    the schema the statement works on (SCH1 for .SCHEMA).
+                      SELECT appends virtual column records (expressions,
+                      aggregates) after the real ones; with a JOIN the merged
+                      T1+T2 schema (<= 30 cols) comes first.  Worst case
+                      12 + 46*16 bytes, ending $57EB.  Runs into ROWBUF and
+                      SCH2 on purpose: neither is needed by then.
+$5600-$56FF ROWBUF    INSERT row; UPDATE new row
+$5700-$57FF EI_SCH2   JOIN / UPDATE..FROM: second table's schema while merging
+$5800-$58FF READBUF   current source row (scan); combined row (JOIN);
+                      result row (display, GROUP BY phase 2, INSERT..SELECT)
+$5900-$593F EWSTK     expression stack, 8 slots x 8 bytes:
+                      [type][6 value bytes][spare]; type 0 NULL, 1 INT
+                      (+1/+2), 2 CHAR (+1/+2 pointer, +3 length), 3 REAL (+1..+6)
+$5940-$59FF AG_CPOOL  CHAR MIN/MAX values, [len][chars] (192 bytes)
+$5A00-$5DFF PROJBUF   result rows before they go to the result file (1KB)
+
+
+BUFFERS ABOVE THE THIRD CODE SEGMENT ($9800-$BC1F)  (moved up 2026-12-01)
+--------------------------------------------------
+$9800-$98FF OBPL      ORDER BY: sort row pointers lo  | UPDATE..FROM: T1 row
+$9900-$99FF OBPH      ORDER BY: sort row pointers hi  | positions (NOTE bytes,
+$9A00-$9AFF MRGBUF    ORDER BY: merge row             | 255 rows)
+$9B00-$AFFF PRIBUF    JOIN / UPDATE..FROM: T1 batch (5.25KB, whole rows)
+                      .IMPORT: CSV block $9B00, line $9C00, field $9D00
+$B000-$B0FF JKEY      JOIN: current T1 key
+            GRPFIRST  GROUP BY phase 2: first row of the current group
+            IS_SCH    INSERT/CREATE ... SELECT: target schema
+$B100-$BAFF SECBUF    JOIN: T2 batch (2.5KB)
+            IS_ROW    INSERT/CREATE ... SELECT: target row being built
+$BB00-$BBFF SPOOL     strings built by UPPER/LOWER/CHR/|| (emptied per
+                      expression evaluation)
+$BC00-$BC1F (free, 32 bytes)
+$BC20-      GR.0 display list and screen (OS)
+
+The $B000 / $B100 areas are time-shared: the join uses them during the scan;
+GROUP BY phase 2 and INSERT/CREATE ... SELECT use them only after the scan.
+
+
+FREE MEMORY
+-----------
+~$4F22-$4FFF  main segment headroom (keep for hooks)
+~$97DB-$97FF  third segment headroom (36 bytes)
+$9E, $BC-$CA  zero page
+$53FC-$540B, $541C-$541F, $54F0-$54FF, $BC00-$BC1F  small scraps
+To get more code room: shrink PRIBUF (each KB taken costs join speed only)
+and move OBPL/OBPH/MRGBUF up with it, as done three times already.
+
+
+FILES (tables, scripts, OUTFILE on the .DRIVE device; temp files on the .TEMP
+       device; both default to H1: = Z:\HostDrive)
+-------------------------------------------------------------------------
+NAME.SCH / NAME.DAT  tables (see fileformat.txt)
+SQLTEMP.DAT          SELECT result; DELETE never uses it; VACUUM's copy
+SQLTMP2.DAT          ORDER BY merge partner of SQLTEMP.DAT
+SQLTMP3.DAT/4.DAT    GROUP BY phase 2 result and its ORDER BY partner
+(name).TXT/.CSV etc  INTO OUTFILE output
+The temp files are left on disk after each statement (handy for debugging).
