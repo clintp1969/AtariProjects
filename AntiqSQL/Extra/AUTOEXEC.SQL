@@ -1,0 +1,11 @@
+-- Sample AUTOEXEC.SQL for AntiqSQL.
+-- Copy or rename this to AUTOEXEC.SQL on the .DRIVE device (H1: by default).
+-- It runs once at startup like a .LOAD script; if it is missing, nothing happens.
+-- Lines starting with -- are comments.
+.PRINT For help, type ".LOAD HELP.SQL"
+-- Temp files (ORDER BY, GROUP BY, VACUUM) on a RAMdisk: faster, saves floppy space.
+-- .TEMP D8:
+-- Tables on drive 2:
+-- .DRIVE D2:
+-- Page long SELECT output:
+-- .PAGE

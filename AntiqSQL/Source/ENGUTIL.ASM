@@ -176,6 +176,51 @@ EF_DEL_ERR:
     SEC
     RTS
 
+; J_GOT  After a JOIN / UPDATE..FROM batch read (EJ_READ): turn the byte count
+; into the batch end pointer, or report end of file.
+; Input:  X = IOCB offset just read, Y = 0 for the T1 batch (J_PE, PRIBUF,
+;         flag $BC) or 2 for the T2 batch (J_SE, SECBUF, flag $BE);
+;         J_LENL/J_LENH = the byte count that was requested.
+; Output: C=1 = rows to process: J_PE/J_SE (by Y) = buffer + count.
+;         C=0 = end of file.
+; DOS 2 D: quirk (2026-12-04): a table built by single INSERTs has one row per
+; sector (DOS 2 append starts a new sector).  When a big GET CHARS reaches end
+; of file part way, its count is right, but on D: the NEXT read hands back the
+; last sector again = a copy of the last row (H: returns 0).  The join used
+; that copy as one more batch: CARDDEMO gave every rank x Spades and Ace x
+; every suit twice (70 cards, not 52); TESTJOIN test 1 gave +7.  So a short
+; read (fewer bytes than requested) marks its batch as the last one, and the
+; next read is ignored and reported as end of file.  The callers reset the
+; flags to 0 before a join (EJ_RUN) / UPDATE..FROM (UPJ_GO).
+JG_EOF = $BC            ; $BC = T1 flag, $BE = T2 flag (indexed by Y = 0 / 2)
+J_GOT:
+    LDA JG_EOF,Y
+    BNE JG_END          ; the previous read was short: past end of file
+    LDA ICBLL,X
+    ORA ICBLH,X
+    BEQ JG_END          ; nothing read: end of file
+    LDA ICBLL,X
+    STA J_PE,Y          ; J_PE (Y=0) or J_SE (Y=2); absolute,Y addressing
+    CMP J_LENL          ; count - requested (16-bit): C=0 = short read
+    LDA ICBLH,X
+    SBC J_LENH
+    BCS JG_FULL
+    LDA #1
+    STA JG_EOF,Y        ; short read: this is the last batch
+JG_FULL:
+    LDA ICBLH,X
+    CLC
+    ADC JG_PG,Y         ; + buffer page (both buffers are page-aligned)
+    STA J_PE+1,Y
+    SEC
+    RTS
+JG_END:
+    LDA #0
+    STA JG_EOF,Y        ; ready for the next file / reopen
+    CLC
+    RTS
+JG_PG:   dta >PRIBUF,0,>SECBUF
+
 ; TOUPPER  Convert ASCII character in A to uppercase if it is 'a'-'z'.
 ; Input:  A = any character
 ; Output: A = same character, uppercased if it was a lowercase ASCII letter

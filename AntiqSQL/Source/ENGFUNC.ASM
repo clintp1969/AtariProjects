@@ -65,6 +65,9 @@ FN_ROUND = 6            ; ROUND
 FN_CHR   = 7            ; CHR
 FN_ASC   = 8            ; ASC
 FN_CATID = 9            ; || (concatenation)
+FN_INV   = 10           ; INVERSE
+FN_RAND  = 11           ; RAND() (no arguments)
+RANDOM   = $D20A        ; POKEY: a new random byte on every read
 
 ; -----------------------------------------------------------------------------
 ; Parser
@@ -103,6 +106,9 @@ FNP_GOT2:               ; entry point from FN_KW (ASC keyword case)
     JSR EXPSYM          ; expect and consume '('
     LDA #0
     PHA                 ; argument count = 0 on CPU stack
+    LDA #')'
+    JSR ACCSYM          ; "()" : no arguments (RAND); FN_MINA rejects it elsewhere
+    BCS FNP_CNT
 FNP_ARG:
     JSR EXPR            ; parse one argument expression (recursive)
     PLA
@@ -114,6 +120,7 @@ FNP_ARG:
     BCS FNP_ARG         ; no ',': stop (ACCSYM consumed ')' via EXPSYM inside)
     LDA #')'
     JSR EXPSYM          ; expect and consume ')'
+FNP_CNT:
     PLA                 ; pop argument count
     STA FN_N
     PLA                 ; pop function id
@@ -247,6 +254,10 @@ EXI_FN:
     BEQ EXF_CAT         ; || -> CHAR (computed width)
     CMP #FN_COAL
     BEQ EXF_COAL        ; COALESCE -> widest of arguments
+    CMP #FN_INV
+    BEQ EXF_INV         ; INVERSE -> CHAR, the argument as text
+    CMP #FN_RAND
+    BEQ EXF_REAL        ; RAND -> REAL
     CMP #FN_ABS
     BCS EXF_ARG0        ; ABS (5), ROUND (6): result = argument's type
     ; UPPER (2), LOWER (3), SUBSTR (4): result = CHAR, same size as the argument
@@ -259,6 +270,22 @@ EXF_ARG0:
 EXF_INT:
     LDA #EWT_INT        ; result is always INT
     LDY #2              ; INT stored size = 2 bytes
+    JMP EXF_PUSH
+EXF_REAL:
+    LDA #EWT_REAL
+    LDY #6              ; REAL stored size = 6 bytes
+    JMP EXF_PUSH
+EXF_INV:
+    ; INVERSE(x): CHAR wide enough for x as text (CHAR size = text width + 1)
+    LDX FN_B
+    JSR EXF_W           ; A = text width of the argument
+    CLC
+    ADC #1
+    BCC EXF_I1
+    LDA #255            ; cap at the largest CHAR size
+EXF_I1:
+    TAY
+    LDA #EWT_CHAR
     JMP EXF_PUSH
 EXF_CHR1:
     LDA #EWT_CHAR
@@ -377,6 +404,7 @@ FNE_NULLS:
     ; scan all argument slots; jump to FN_NULL if any is NULL (type 0 = EWT_NULL)
     LDX FN_BX           ; byte offset of first argument slot
     LDY FN_N            ; argument count
+    BEQ FNE_GO          ; no arguments (RAND): nothing to check
 FNE_NL:
     LDA EWSTK,X         ; type byte of this slot
     BNE FNE_NX          ; nonzero type: not NULL
@@ -388,6 +416,7 @@ FNE_NX:
     TAX
     DEY
     BNE FNE_NL          ; checked all args: none were NULL
+FNE_GO:
     ; dispatch via jump table indexed by function id
     LDX FN_ID
     LDA FN_JL,X
@@ -875,6 +904,77 @@ FN_DOCAT:
     JSR FN_TEXT         ; append slot X (right operand) to SPOOL as text
     JMP FN_SRES         ; set the result slot to SPOOL[FN_T..FN_PTOP)
 
+; --- INVERSE(x) ---
+; x as text (like ||) with bit 7 set on every character: ATASCII inverse
+; video on the screen.  OF_OUTCH (ENGOUTF.ASM) clears bit 7 again when the
+; output goes to an OUTFILE, so exported files get plain text.  A NULL
+; argument gives NULL (EW_DO_FN checks that before we get here).
+; Entry: X = FN_BX (the argument's slot).
+FN_DOINV:
+    LDA FN_PTOP
+    STA FN_T            ; the string starts here in SPOOL
+    JSR FN_TEXT         ; append the argument as text
+    LDX FN_T
+FNI_LP:
+    CPX FN_PTOP         ; X runs over the characters just appended
+    BCS FNI_D
+    LDA SPOOL,X
+    ORA #$80            ; inverse video
+    STA SPOOL,X
+    INX
+    BNE FNI_LP          ; always taken (FN_PTOP <= 255)
+FNI_D:
+    JMP FN_SRES         ; result = CHAR at SPOOL[FN_T..FN_PTOP)
+
+; --- RAND() ---
+; A REAL from 0 up to (not including) 1, new on every evaluation, so it works
+; per row in a select list or WHERE (e.g. WHERE RAND() < 0.1 keeps ~10%).
+; Built like Atari BASIC's RND: exponent $3F (value = 0.d1d2...d10) and five
+; mantissa bytes, each a random BCD pair 00-99 from POKEY's RANDOM (bytes
+; with a nibble above 9 are thrown away and read again).  A leading 00 byte is
+; shifted out (exponent - 1) so the number is normalized; all zeros = 0.
+; Entry: X = FN_BX (result slot; there are no arguments).
+FN_DORAND:
+    LDA #EWT_REAL
+    STA EWSTK,X
+    LDA #$3F
+    STA EWSTK+1,X       ; exponent: 100^-1
+    LDY #5
+FNR_LP:
+    LDA RANDOM
+    STA FN_T
+    CMP #$A0
+    BCS FNR_LP          ; high digit above 9
+    AND #$0F
+    CMP #10
+    BCS FNR_LP          ; low digit above 9
+    LDA FN_T
+    STA EWSTK+2,X       ; next mantissa byte
+    INX
+    DEY
+    BNE FNR_LP
+    LDX FN_BX
+    LDY #5              ; at most 5 shifts
+FNR_NRM:
+    LDA EWSTK+2,X
+    BNE FNR_D           ; first mantissa byte nonzero: normalized
+    LDA EWSTK+3,X       ; shift the mantissa left one byte
+    STA EWSTK+2,X
+    LDA EWSTK+4,X
+    STA EWSTK+3,X
+    LDA EWSTK+5,X
+    STA EWSTK+4,X
+    LDA EWSTK+6,X
+    STA EWSTK+5,X
+    LDA #0
+    STA EWSTK+6,X
+    DEC EWSTK+1,X       ; exponent - 1
+    DEY
+    BNE FNR_NRM
+    STA EWSTK+1,X       ; all digits 0: the number is 0 (A = 0)
+FNR_D:
+    JMP FN_DONE
+
 ; FN_TEXT  Append the value in EWSTK slot at byte offset X to SPOOL as text.
 ;   CHAR: copies the characters directly.
 ;   INT:  converts to signed decimal using repeated subtraction against powers
@@ -998,23 +1098,28 @@ FNT_RLAST:
 ; The ids are FN_COAL=0 through FN_CATID=9; FN_KW dispatches ASC via FNP_GOT2.
 FN_JL:   dta <FN_DOCOAL,<FN_DOLEN,<FN_DOUP,<FN_DOLOW,<FN_DOSUBS
          dta <FN_DOABS,<FN_DOROUND,<FN_DOCHR,<FN_DOASC,<FN_DOCAT
+         dta <FN_DOINV,<FN_DORAND
 FN_JH:   dta >FN_DOCOAL,>FN_DOLEN,>FN_DOUP,>FN_DOLOW,>FN_DOSUBS
          dta >FN_DOABS,>FN_DOROUND,>FN_DOCHR,>FN_DOASC,>FN_DOCAT
+         dta >FN_DOINV,>FN_DORAND
 
 ; FN_MINA/FN_MAXA: minimum and maximum argument counts per function id.
-; Indexed by function id 0..9.
-FN_MINA: dta 1,1,1,1,2,1,1,1,1,2     ; COAL:1 LEN:1 UP:1 LOW:1 SUBS:2 ABS:1 RND:1 CHR:1 ASC:1 CAT:2
-FN_MAXA: dta 8,1,1,1,3,1,2,1,1,2     ; COAL:8 LEN:1 UP:1 LOW:1 SUBS:3 ABS:1 RND:2 CHR:1 ASC:1 CAT:2
+; Indexed by function id 0..11.
+FN_MINA: dta 1,1,1,1,2,1,1,1,1,2,1,0 ; COAL:1 LEN:1 UP:1 LOW:1 SUBS:2 ABS:1 RND:1 CHR:1 ASC:1 CAT:2 INV:1 RAND:0
+FN_MAXA: dta 8,1,1,1,3,1,2,1,1,2,1,0 ; COAL:8 LEN:1 UP:1 LOW:1 SUBS:3 ABS:1 RND:2 CHR:1 ASC:1 CAT:2 INV:1 RAND:0
 
 ; FN_NL/FN_NH/FN_NID: name string pointers (lo, hi) and function ids.
-; FN_NNAMES = 10 entries; LEN and LENGTH both map to id FN_LEN.
-FN_NNAMES = 10
+; FN_NNAMES = 12 entries; LEN and LENGTH both map to id FN_LEN.
+FN_NNAMES = 12
 FN_NL:   dta <FNN_COAL,<FNN_LEN,<FNN_LENG,<FNN_UP,<FNN_LOW
          dta <FNN_SUBS,<FNN_ABS,<FNN_ROUND,<FNN_CHR,<FNN_ASC
+         dta <FNN_INV,<FNN_RAND
 FN_NH:   dta >FNN_COAL,>FNN_LEN,>FNN_LENG,>FNN_UP,>FNN_LOW
          dta >FNN_SUBS,>FNN_ABS,>FNN_ROUND,>FNN_CHR,>FNN_ASC
+         dta >FNN_INV,>FNN_RAND
 FN_NID:  dta FN_COAL,FN_LEN,FN_LEN,FN_UPPER,FN_LOWER
          dta FN_SUBS,FN_ABS,FN_ROUND,FN_CHR,FN_ASC
+         dta FN_INV,FN_RAND
 FNN_COAL:  dta c'COALESCE',0
 FNN_LEN:   dta c'LEN',0
 FNN_LENG:  dta c'LENGTH',0
@@ -1025,6 +1130,8 @@ FNN_ABS:   dta c'ABS',0
 FNN_ROUND: dta c'ROUND',0
 FNN_CHR:   dta c'CHR',0
 FNN_ASC:   dta c'ASC',0
+FNN_INV:   dta c'INVERSE',0
+FNN_RAND:  dta c'RAND',0
 
 ; --- data ---
 FN_PTOP: dta 0          ; next free byte in SPOOL (reset to 0 by EW_EVAL before each expression)

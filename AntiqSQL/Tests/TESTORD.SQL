@@ -1,0 +1,39 @@
+-- ORDER BY tests.  Needs FAMILY / MEMBERS with data.
+-- NULLs sort first ascending (last with DESC).  CHAR compares are case-sensitive.
+-- Verified
+
+.PRINT TESTORD: ORDER BY
+.PRINT 1. REAL key, ascending
+SELECT FNAME, AGE FROM MEMBERS ORDER BY AGE;
+.PAUSE
+
+.PRINT 2. Same, descending
+SELECT FNAME, AGE FROM MEMBERS ORDER BY AGE DESC;
+.PAUSE
+
+.PRINT 3. Two CHAR keys: LNAME, then FNAME
+SELECT FNAME, LNAME FROM MEMBERS ORDER BY LNAME, FNAME;
+.PAUSE
+
+.PRINT 4. By an expression alias, descending
+SELECT FNAME, AGE * 2 AS DBL FROM MEMBERS ORDER BY DBL DESC;
+.PAUSE
+
+.PRINT 5. By position (2 = AGE)
+SELECT FNAME, AGE FROM MEMBERS ORDER BY 2;
+.PAUSE
+
+.PRINT 6. SELECT * by INT then REAL DESC, written to H1:INTREAL.TXT
+SELECT * FROM MEMBERS ORDER BY FAMID, AGE DESC into OUTFILE('INTREAL.TXT',TEXT);
+.PAUSE
+
+.PRINT 7. AGE is not in the select list: expect COLUMN NOT FOUND
+SELECT FNAME FROM MEMBERS ORDER BY AGE;
+.PAUSE
+
+.PRINT 8. Big result to force the file merges: check the whole list is in order
+.PRINT Will fail if not enough disk (TEMP) space
+.PAUSE
+SELECT * FROM FAMILY F CROSS JOIN MEMBERS M ORDER BY M.AGE DESC, F.NAME;
+
+.PRINT TESTORD done

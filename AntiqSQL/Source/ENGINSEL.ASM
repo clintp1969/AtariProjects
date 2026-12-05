@@ -510,7 +510,12 @@ ISR_OPEN:
     LDA #0
     STA IS_CL           ; IS_CH:IS_CL = rows written (16-bit counter)
     STA IS_CH
+    STA DS_HAVE         ; DISTINCT: no previous row yet
 ISR_ROW:
+    LDA IS_CL
+    LDX IS_CH
+    JSR LM_CHK          ; LIMIT n rows inserted: stop (ENGOUTF.ASM)
+    BCS ISR_END
     ; read one result row from the temp file (IOCB #3) into READBUF
     LDA #<READBUF
     LDY #>READBUF
@@ -519,6 +524,8 @@ ISR_ROW:
     LDA IC3BLL          ; IC3BLL = bytes actually read (CIO fills this)
     CMP DISP_STRIDE
     BCC ISR_END         ; short read: end of file
+    JSR DS_SKIP         ; DISTINCT duplicate: don't insert it (ENGDIST.ASM)
+    BCS ISR_ROW
     JSR IS_BUILD        ; translate result row in READBUF -> target row in IS_ROW
     LDA #<IS_ROW
     LDY #>IS_ROW
@@ -543,11 +550,11 @@ ISR_END:
     STA EI_LO
     LDA IS_CH
     STA EI_HI
-    JSR OUTDEC16        ; print the row count
+    JSR ST_NUM          ; "--- " + the row count (ENGPAD.ASM)
     LDA #<IS_MSG
     LDY #>IS_MSG
     JSR OUTS            ; " rows inserted"
-    JSR FLUSH
+    JSR ST_END          ; " ---" and flush
     CLC                 ; success
     RTS
 

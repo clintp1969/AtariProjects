@@ -70,17 +70,17 @@ Column data:
          Nothing scans for terminators; len is the length.
 
 
-SELECT RESULT FILES (SQLTEMP.DAT and friends)
+SELECT RESULT FILES (SQLTEMP.TMP and friends)
 ---------------------------------------------
 Every SELECT writes its result rows to a temp file, then reads them back to
 display them (or, for INSERT/CREATE ... SELECT, to append them to the target).
 Files are rewritten each time and left on disk.
-  SQLTEMP.DAT  result (and the first ORDER BY run)
-  SQLTMP2.DAT  ORDER BY: merges ping-pong between SQLTEMP and SQLTMP2; the
+  SQLTEMP.TMP  result (and the first ORDER BY run)
+  SQLTMP2.TMP  ORDER BY: merges ping-pong between SQLTEMP and SQLTMP2; the
                result is whichever holds the last merge
-  SQLTMP3.DAT  GROUP BY: one row per group (phase 2), SQLTMP4.DAT is its
-  SQLTMP4.DAT  ORDER BY merge partner
-.VACUUM also uses SQLTEMP.DAT for its copy.
+  SQLTMP3.TMP  GROUP BY: one row per group (phase 2), SQLTMP4.TMP is its
+  SQLTMP4.TMP  ORDER BY merge partner
+.VACUUM also uses SQLTEMP.TMP for its copy.
 
 RESULT ROW (DISP_STRIDE bytes):
   Offset      Size      Field
@@ -105,8 +105,9 @@ INTO OUTFILE FILES
 SELECT ... INTO OUTFILE('name', TEXT|CSV) writes H1:NAME (name uppercased,
 as given - no extension added).  One header line of column names, then one
 line per row, lines ending CR LF.
-  TEXT  fields separated by one space; NULL written as NULL; values as the
-        screen shows them
+  TEXT  columns padded to the widest entry (header included) and separated
+        by |, last column unpadded; NULL written as NULL; values as the
+        screen shows them (INVERSE() text is written as plain characters)
   CSV   fields separated by ','; CHAR values in double quotes with embedded
         quotes doubled; NULL is an empty field
 

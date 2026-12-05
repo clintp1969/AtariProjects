@@ -14,10 +14,10 @@ $2800-~$4F22  Main code: AntiqSQL, TOKCORE, PARSE, ENGINE (+ ENGCREATE,
 $5E00-~$60A5  Static read-only data: KWTAB, TYNAMES, WHERE operator names,
               shell messages, tokenizer errors, engine error tables.
               MADS guard: must end below $6100.
-$6100-~$97DB  Third code segment: ENGJOIN, ENGREAL, ENGEXPR, ENGORDER, ENGOUTF,
-              ENGGROUP, ENGDEL, ENGSCR, ENGUPD, ENGVAC, ENGINSEL, ENGFUNC, ENGIMP
-              (in that order).  MADS guard: must end below OBPL ($9800).
-              ~$28 (36 bytes) free (2026-12-01): next feature needs a buffer move.
+$6100-~$9CD7  Third code segment: ENGJOIN, ENGREAL, ENGEXPR, ENGORDER, ENGOUTF,
+              ENGGROUP, ENGDEL, ENGSCR, ENGUPD, ENGVAC, ENGINSEL, ENGFUNC, ENGIMP,
+              ENGPAD, ENGDIST (in that order).  MADS guard: must end below OBPL ($9D00).
+              ~41 bytes free (2026-12-04, after J_GOT moved the batch-read checks to the main segment; buffers moved up a page).
 Run address: START ($2800).
 
 
@@ -71,7 +71,9 @@ $B8/$B9   IS_Q       second record (duplicate-name check)
 
 $BA/$BB   FASCP      start of the FASC string (copy of INBUFF; ENGSELECT, ENGFUNC)
 
-$BC-$CA   (free)
+$BC       JG_EOF     J_GOT short-read flag, T1 batch (ENGUTIL.ASM)
+$BE       JG_EOF+2   same for the T2 batch
+$BD, $BF-$CA (free)
 
 Tokenizer + scratch -- $CB-$D1
 $CB/$CC   SRC        tokenizer source pointer; INSERT EI_SCHIDX/EI_SRST;
@@ -164,13 +166,14 @@ $5940-$59FF AG_CPOOL  CHAR MIN/MAX values, [len][chars] (192 bytes)
 $5A00-$5DFF PROJBUF   result rows before they go to the result file (1KB)
 
 
-BUFFERS ABOVE THE THIRD CODE SEGMENT ($9800-$BC1F)  (moved up 2026-12-01)
+BUFFERS ABOVE THE THIRD CODE SEGMENT ($9D00-$BC1F)  (moved up again 2026-12-02)
 --------------------------------------------------
-$9800-$98FF OBPL      ORDER BY: sort row pointers lo  | UPDATE..FROM: T1 row
-$9900-$99FF OBPH      ORDER BY: sort row pointers hi  | positions (NOTE bytes,
-$9A00-$9AFF MRGBUF    ORDER BY: merge row             | 255 rows)
-$9B00-$AFFF PRIBUF    JOIN / UPDATE..FROM: T1 batch (5.25KB, whole rows)
-                      .IMPORT: CSV block $9B00, line $9C00, field $9D00
+$9D00-$9DFF OBPL      ORDER BY: sort row pointers lo  | UPDATE..FROM: T1 row
+$9E00-$9EFF OBPH      ORDER BY: sort row pointers hi  | positions (NOTE bytes,
+$9F00-$9FFF MRGBUF    ORDER BY: merge row             | 255 rows)
+                      DISTINCT: the previous output row
+$A000-$AFFF PRIBUF    JOIN / UPDATE..FROM: T1 batch (4KB, whole rows)
+                      .IMPORT: CSV block $A000, line $A100, field $A200
 $B000-$B0FF JKEY      JOIN: current T1 key
             GRPFIRST  GROUP BY phase 2: first row of the current group
             IS_SCH    INSERT/CREATE ... SELECT: target schema
@@ -187,9 +190,10 @@ GROUP BY phase 2 and INSERT/CREATE ... SELECT use them only after the scan.
 
 FREE MEMORY
 -----------
-~$4F22-$4FFF  main segment headroom (keep for hooks)
-~$97DB-$97FF  third segment headroom (36 bytes)
-$9E, $BC-$CA  zero page
+~$4FFE-$4FFF  main segment headroom (~1 byte! free the SHOWPLAN plan display for more)
+~$9CD7-$9CFF  third segment headroom (~41 bytes)
+~$60F4-$60FF  static segment headroom (~12 bytes; holds DB_CHK code too)
+$9E, $BD, $BF-$CA  zero page
 $53FC-$540B, $541C-$541F, $54F0-$54FF, $BC00-$BC1F  small scraps
 To get more code room: shrink PRIBUF (each KB taken costs join speed only)
 and move OBPL/OBPH/MRGBUF up with it, as done three times already.
@@ -199,8 +203,8 @@ FILES (tables, scripts, OUTFILE on the .DRIVE device; temp files on the .TEMP
        device; both default to H1: = Z:\HostDrive)
 -------------------------------------------------------------------------
 NAME.SCH / NAME.DAT  tables (see fileformat.txt)
-SQLTEMP.DAT          SELECT result; DELETE never uses it; VACUUM's copy
-SQLTMP2.DAT          ORDER BY merge partner of SQLTEMP.DAT
-SQLTMP3.DAT/4.DAT    GROUP BY phase 2 result and its ORDER BY partner
+SQLTEMP.TMP          SELECT result; DELETE never uses it; VACUUM's copy
+SQLTMP2.TMP          ORDER BY merge partner of SQLTEMP.TMP
+SQLTMP3.TMP/4.TMP    GROUP BY phase 2 result and its ORDER BY partner
 (name).TXT/.CSV etc  INTO OUTFILE output
 The temp files are left on disk after each statement (handy for debugging).

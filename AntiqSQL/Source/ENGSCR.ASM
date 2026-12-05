@@ -227,6 +227,8 @@ DLM_PAUSE:
     STA ICBLL
     STX ICBLH           ; hi byte = 0 (X still 0 from above)
     JSR CIOV            ; blocks until user presses RETURN
+    LDA #0
+    STA PG_CNT          ; the user has seen the screen: .PAGE counts from here
 ; DLM_CONT  Common tail for .PRINT and .PAUSE: if in a script, go to the next
 ;   statement; if at the interactive prompt, return to the SQL> prompt.
 DLM_CONT:
@@ -365,7 +367,15 @@ DLM_ISDEV:
     LDY #>IMPCMD
     JSR DLM_IS
     BEQ DLID_I
-    RTS                 ; not DRIVE/TEMP/IMPORT: return to DLM_GO
+    LDA #<DLM_WPAGE
+    LDY #>DLM_WPAGE
+    JSR DLM_IS
+    BEQ DLID_P
+    RTS                 ; not DRIVE/TEMP/IMPORT/PAGE: return to DLM_GO
+DLID_P:
+    PLA                 ; discard DLM_GO's JSR DLM_ISDEV return address
+    PLA
+    JMP DLM_PAGE        ; toggle pagination; DLM_CONT returns control
 DLID_I:
     PLA                 ; discard DLM_GO's JSR return address lo
     PLA                 ; discard DLM_GO's JSR return address hi
@@ -437,6 +447,7 @@ DLDV_END:
     STA DEVS,X          ; e.g. DEVS[0] = 'H'
     LDA DV_N
     STA DEVS+1,X        ; e.g. DEVS[1] = '1'
+    JSR DB_CHK          ; D: device: warn if DOS allows < 6 open files (ANTIQSQL.ASM)
 ; DLDV_SHOW  Print the current setting, e.g. "DRIVE H1:"
 DLDV_SHOW:
     LDA #<DLM_WDRIVE
@@ -477,7 +488,7 @@ DEV_DRV:
     STA FNAME+2         ; FNAME[0..2] = "H1:" (3 bytes; EFNAME appends name + $9B)
     RTS
 
-; DEV_TMP  Same for the .TEMP device (temp files: SQLTEMP.DAT, SQLTMP2-4.DAT).
+; DEV_TMP  Same for the .TEMP device (temp files: SQLTEMP.TMP, SQLTMP2-4.TMP).
 DEV_TMP:
     LDA DEVS+3          ; .TEMP letter (DEVS[3])
     STA FNAME
@@ -583,6 +594,72 @@ EEM_1:
 EEM_F:
     JMP FLUSH           ; tail-call
 
+; DLM_PAGE  Handle ".PAGE" -- toggle paginated SELECT output on/off.
+;   When on, every screen line FLUSH writes is counted (PG_LINE, ENGPAD.ASM);
+;   after BOTSCR-1 lines it shows "<return for more>" and waits for a key.
+DLM_PAGE:
+    LDA PG_ON           ; current state (ENGPAD.ASM)
+    EOR #1              ; toggle: 0 -> 1, 1 -> 0
+    STA PG_ON
+    BEQ DLP_OFF
+    LDA #<DLM_MPGON
+    LDY #>DLM_MPGON
+    BNE DLP_MSG         ; always taken
+DLP_OFF:
+    LDA #<DLM_MPGOFF
+    LDY #>DLM_MPGOFF
+DLP_MSG:
+    JSR OUTS
+    JSR FLUSH
+    JMP DLM_CONT
+
+; AX_RUN  From START: run AUTOEXEC.SQL from the .DRIVE device as a .LOAD
+;   script.  If it can't be opened (missing file, missing device, any CIO
+;   error) nothing is printed and we return, so START falls into PROMPT.
+;   If it opens, the JSR return address is dropped and DOLOAD's read loop
+;   takes over; the script ends at PROMPT like any .LOAD.
+AX_RUN:
+    JSR DEV_DRV         ; FNAME[0..2] = device
+    LDX #0
+AXR_CP:
+    LDA AX_NAME,X       ; "AUTOEXEC.SQL" + $9B -> FNAME[3..15]
+    STA FNAME+3,X
+    INX
+    CPX #13
+    BNE AXR_CP
+    LDA #4
+    JSR LF_OPEN         ; IOCB #2, read
+    BMI AXR_NO
+    PLA                 ; not returning to START
+    PLA
+    JMP DL_LOOP_INIT
+AXR_NO:
+    JMP LF_CLOS         ; free IOCB #2; its RTS returns to START
+
+AX_NAME:    dta c'AUTOEXEC.SQL',$9B
+
+; DB_CHK  Print a warning when .DRIVE or .TEMP is a D: device and DOS allows
+; fewer than 6 open files (CIO ERROR 161 otherwise; see the big TODO comment
+; next to DB_MSG in ANTIQSQL.ASM).  Called from START and from DLM_DEV.
+DOSFILES = $0709        ; DOS 2.x: number of open-file sector buffers
+DB_CHK:
+    LDA DEVS            ; .DRIVE device letter
+    CMP #'D'
+    BEQ DBC_D
+    LDA DEVS+3          ; .TEMP device letter
+    CMP #'D'
+    BNE DBC_RTS         ; neither is D: -> no limit applies
+DBC_D:
+    LDA DOSFILES
+    CMP #6
+    BCS DBC_RTS         ; 6 or more: fine
+    LDA #<DB_MSG
+    LDY #>DB_MSG
+    JSR OUTS
+    JMP FLUSH
+DBC_RTS:
+    RTS
+
 ; --- module variables and string data ---
 
 CIO_ST:     dta 0       ; CIO error status captured by CIO_SCAN
@@ -592,8 +669,9 @@ CIO_T:      dta 0       ; ENG_EMSG working copy of the EM_ code
 ; DLM_DEV stores only the letter (DEVS,X) and digit (DEVS+1,X); the colon is
 ; hardcoded at runtime by DEV_DRV / DEV_TMP, so DEVS[2] and DEVS[5] are never read.
 ; DEV_TMP accesses DEVS+3 (letter) and DEVS+4 (digit).
-DEVS:       dta c'H1:'      ; .DRIVE: bytes 0='H', 1='1', 2=':' (colon unused)
-            dta c'H1:'      ; .TEMP:  bytes 3='H', 4='1', 5=':' (colon unused)
+; Both start as DEFDRV + '1' (H1:, or D1: in a RELEASE build; see ANTIQSQL.ASM).
+DEVS:       dta DEFDRV,c'1:'    ; .DRIVE: bytes 0=letter, 1='1', 2=':' (colon unused)
+            dta DEFDRV,c'1:'    ; .TEMP:  bytes 3=letter, 4='1', 5=':' (colon unused)
 DV_I:       dta 0       ; working variable: 0=DRIVE slot, 3=TEMP slot in DEVS
 DV_C:       dta 0       ; device letter parsed by DLM_DEV
 DV_N:       dta 0       ; device digit  parsed by DLM_DEV
@@ -604,6 +682,9 @@ DLM_MBADDV: dta c'BAD DEVICE, USE D1: OR H1: ETC',0
 DLM_WPRINT: dta c'PRINT',0  ; ASCIZ command name for .PRINT
 DLM_WPAUSE: dta c'PAUSE',0  ; ASCIZ command name for .PAUSE
 DLM_MPAUSE: dta c'Press <return> to continue',0
+DLM_WPAGE:  dta c'PAGE',0   ; ASCIZ command name for .PAGE
+DLM_MPGON:  dta c'PAGING ON',0
+DLM_MPGOFF: dta c'PAGING OFF',0
 DLM_MNEST:  dta c'NO NESTED .LOAD',0
 
 ; Script/prompt state variables (small, in this segment to stay near users)

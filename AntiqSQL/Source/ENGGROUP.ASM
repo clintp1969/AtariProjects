@@ -610,7 +610,7 @@ AGF_GB:
 ; flushes what is left in PROJBUF and displays the SQLTMP3/4 result.
 ;
 ; At entry: phase-1 result is fully flushed and sitting in OB_CUR's file
-; (SQLTEMP.DAT or SQLTMP2.DAT).  The ORDER BY sort keys are still in place;
+; (SQLTEMP.TMP or SQLTMP2.TMP).  The ORDER BY sort keys are still in place;
 ; GB_SWAP will park them and load the GROUP BY keys before OB_CMP is called.
 ; -----------------------------------------------------------------------------
 GB_PASS:
@@ -636,14 +636,16 @@ GBP_F2:
     LDA #0
     STA OB_CUR                   ; start with SQLTMP3
     STA OB_NFL                   ; reset flush counter
-    JSR OB_FNAME                 ; FNAME = SQLTMP3.DAT
+    JSR OB_FNAME                 ; FNAME = SQLTMP3.TMP (A = 0)
     LDA #8                       ; CIO open mode 8 = write
     JSR LS_OPEN                  ; open SQLTMP3 on IOCB #3
     BPL GBP_F3
     JMP ES_ERR_LCLOSE
 GBP_F3:
+    LDA DS_ON
+    STA DS_ACT                   ; DISTINCT applies to the grouped rows (ENGDIST.ASM)
     LDA #0
-    STA AG_MODE                  ; AG_MODE=0: AG_PROJ writes final accumulator values
+    STA AG_MODE                 ; AG_MODE=0: AG_PROJ writes final accumulator values
     STA GB_HAVE                  ; no group is open yet
     ; --- build AG_PJ[] / AG_PO[]: map each aggregate slot to its projected column ---
     STA OB_J                     ; OB_J: projected column index (0..ES_RCOL-1)

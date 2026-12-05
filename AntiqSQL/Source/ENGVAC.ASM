@@ -3,13 +3,13 @@
 ; $6100 segment.  Reached from DLM_GO (ENGSCR.ASM), so it works at the prompt
 ; and inside .LOAD scripts.
 ;
-;   pass 1  T.DAT -> SQLTEMP.DAT, live rows only (counting kept / removed)
-;   pass 2  SQLTEMP.DAT -> T.DAT  (skipped when nothing was removed)
+;   pass 1  T.DAT -> SQLTEMP.TMP, live rows only (counting kept / removed)
+;   pass 2  SQLTEMP.TMP -> T.DAT  (skipped when nothing was removed)
 ;   then    the .SCH row count is set to the kept count and the header and
 ;           column records are written back
 ; Prints "n ROWS KEPT, m REMOVED".  Errors print a message (no EERR here: we
 ; are not inside ENGINE) and close what is open.
-; Caveat: if pass 2 fails part way, T.DAT is truncated; SQLTEMP.DAT still holds
+; Caveat: if pass 2 fails part way, T.DAT is truncated; SQLTEMP.TMP still holds
 ; every live row at that point.
 ; =============================================================================
 
@@ -21,8 +21,8 @@
 ; Outputs: "n ROWS KEPT, m REMOVED" on success, or error message.
 ;          Jumps to DLM_CONT when done (does not use EERR: no active ENGINE).
 ; Algorithm:
-;   pass 1 T.DAT -> SQLTEMP.DAT (live rows only); count kept/removed
-;   pass 2 SQLTEMP.DAT -> T.DAT (skipped when nothing was removed)
+;   pass 1 T.DAT -> SQLTEMP.TMP (live rows only); count kept/removed
+;   pass 2 SQLTEMP.TMP -> T.DAT (skipped when nothing was removed)
 ;   then   update .SCH row count and write it back
 ; -----------------------------------------------------------------------------
 VACUUM:
@@ -91,17 +91,17 @@ VC_NOARG:
 VC_CIO1:
     JMP VC_CIO                   ; relay: out of branch range from pass 1
 
-    ; --- pass 1: copy live rows from T.DAT -> SQLTEMP.DAT ---
+    ; --- pass 1: copy live rows from T.DAT -> SQLTEMP.TMP ---
 VC_P1:
     LDA #0
     STA VC_KL                    ; kept count lo
     STA VC_KH                    ; kept count hi
     STA VC_RL                    ; removed count lo
     STA VC_RH                    ; removed count hi
-    STA OB_BASE                  ; OB_BASE=0: OB_FNAME builds "SQLTEMP.DAT"
-    JSR OB_FNAME                 ; set FNAME = SQLTEMP.DAT (uses LS_OPEN)
+    STA OB_BASE                  ; OB_BASE=0: OB_FNAME builds "SQLTEMP.TMP"
+    JSR OB_FNAME                 ; set FNAME = SQLTEMP.TMP (uses LS_OPEN)
     LDA #8                       ; CIO open mode 8 = write (create/truncate)
-    JSR LS_OPEN                  ; open SQLTEMP.DAT for write on IOCB #3
+    JSR LS_OPEN                  ; open SQLTEMP.TMP for write on IOCB #3
     BMI VC_CIO1
     LDA #<DATEXT                 ; ".DAT\0"
     LDY #>DATEXT
@@ -128,7 +128,7 @@ VC_KEEP:
     LDA #<READBUF
     LDY #>READBUF
     LDX SCH1+5
-    JSR LS_PUTN                  ; write the live row to SQLTEMP.DAT (IOCB #3)
+    JSR LS_PUTN                  ; write the live row to SQLTEMP.TMP (IOCB #3)
     BMI VC_CIO1
     INC VC_KL                    ; bump 16-bit kept count
     BNE VC_R1
@@ -136,16 +136,16 @@ VC_KEEP:
     JMP VC_R1
 VC_E1:
     JSR EF_CLOS                  ; close T.DAT (IOCB #1)
-    JSR LS_CLOS                  ; close SQLTEMP.DAT (IOCB #3)
+    JSR LS_CLOS                  ; close SQLTEMP.TMP (IOCB #3)
     LDA VC_RL
     ORA VC_RH
     BEQ VC_HDR                   ; no rows removed: T.DAT is already compact; skip pass 2
 
-    ; --- pass 2: copy SQLTEMP.DAT back -> T.DAT (overwrites / truncates it) ---
+    ; --- pass 2: copy SQLTEMP.TMP back -> T.DAT (overwrites / truncates it) ---
     LDA #0
-    JSR OB_FNAME                 ; FNAME = SQLTEMP.DAT (OB_BASE still 0)
+    JSR OB_FNAME                 ; FNAME = SQLTEMP.TMP (OB_BASE still 0)
     LDA #4                       ; CIO open mode 4 = read
-    JSR LS_OPEN                  ; open SQLTEMP.DAT for read on IOCB #3
+    JSR LS_OPEN                  ; open SQLTEMP.TMP for read on IOCB #3
     BPL VC_OK1
     JMP VC_CIO
 VC_OK1:
@@ -161,9 +161,9 @@ VC_R2:
     LDA #<READBUF
     LDY #>READBUF
     LDX SCH1+5
-    JSR LS_GETN                  ; read one row from SQLTEMP.DAT (IOCB #3)
+    JSR LS_GETN                  ; read one row from SQLTEMP.TMP (IOCB #3)
     LDA IC3BLL                   ; IC3BLL = actual bytes transferred on IOCB #3
-    CMP SCH1+5                   ; short read = EOF on SQLTEMP.DAT
+    CMP SCH1+5                   ; short read = EOF on SQLTEMP.TMP
     BCC VC_E2
     LDA #<READBUF
     LDY #>READBUF
@@ -175,7 +175,7 @@ VC_OK3:
     JMP VC_R2
 VC_E2:
     JSR EF_CLOS                  ; close T.DAT (IOCB #1)
-    JSR LS_CLOS                  ; close SQLTEMP.DAT (IOCB #3)
+    JSR LS_CLOS                  ; close SQLTEMP.TMP (IOCB #3)
 
     ; --- update .SCH row count to the kept count and write it back ---
 VC_HDR:
@@ -193,7 +193,7 @@ VC_OK5:
     STA EI_LO                    ; OUTDEC16 input: 16-bit kept count
     LDA VC_KH
     STA EI_HI
-    JSR OUTDEC16                 ; print kept count as decimal
+    JSR ST_NUM                   ; "--- " + kept count (ENGPAD.ASM)
     LDA #<VC_M1
     LDY #>VC_M1
     JSR OUTS                     ; print " ROWS KEPT, "
@@ -205,7 +205,7 @@ VC_OK5:
     LDA #<VC_M2
     LDY #>VC_M2
     JSR OUTS                     ; print " REMOVED"
-    JSR FLUSH
+    JSR ST_END                   ; " ---" and flush
     JMP DLM_CONT                 ; return to the script / prompt loop
 
 VC_CIO:

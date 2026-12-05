@@ -13,7 +13,7 @@
 ;          EJ_BUILD / EJ_EMIT are also called by ENGUPD.ASM (UPDATE..FROM).
 ;
 ; Buffers:
-;   PRIBUF  $9B00  T1 row batch (5.25 KB, whole rows, page-aligned)
+;   PRIBUF  $A000  T1 row batch (4 KB, whole rows, page-aligned)
 ;   JKEY    $B000  copy of the current T1 join key (up to 255 bytes)
 ;   SECBUF  $B100  T2 row batch (2.5 KB, whole rows, page-aligned)
 ;   EI_SCH  $5500  schema; EJ_SETUP merges T1+T2 into this single buffer
@@ -40,8 +40,8 @@
 
 ; Code segment starts at $6100 (shared with ENGREAL, ENGEXPR, ENGORDER, etc.).
 ; Buffers above the third segment (screen display list at $BC20):
-PRIBUF = $9B00          ; T1 batch buffer (bigger = fewer passes over T2)
-PRISZ  = $1500          ;   5.25KB, $9B00-$AFFF (size must be a multiple of 256)
+PRIBUF = $A000          ; T1 batch buffer (bigger = fewer passes over T2)
+PRISZ  = $1000          ;   4KB, $A000-$AFFF (size must be a multiple of 256)
 JKEY   = $B000          ; current T1 join key (up to 255 bytes)
 SECBUF = $B100          ; T2 batch buffer (page-aligned)
 SECSZ  = $0A00          ;   2.5KB, $B100-$BAFF (size must be a multiple of 256)
@@ -467,7 +467,7 @@ EJ_BL2:
 
 ; =============================================================================
 ; EJ_RUN  Block nested-loop join scan.
-;   Called from EI_SELECT after T1 .DAT is open on IOCB #1 and SQLTEMP.DAT
+;   Called from EI_SELECT after T1 .DAT is open on IOCB #1 and SQLTEMP.TMP
 ;   is open for write.  PROJBUF is empty on entry.  Exits via ES_SCAN_EOF.
 ;
 ;   Outer loop: read T1 batch -> PRIBUF; J_PP walks rows, J_PE = end ptr.
@@ -481,6 +481,9 @@ EJ_BL2:
 ;   Clobbers: virtually everything; J_PP, J_SP, J_PE, J_SE updated throughout.
 ; =============================================================================
 EJ_RUN:
+    LDA #0
+    STA JG_EOF          ; J_GOT short-read flags (ENGUTIL.ASM): T1
+    STA JG_EOF+2        ;   and T2
 EJ_OUTER:
     ; --- read up to PLEN bytes of T1 rows into PRIBUF ---
     LDA J_PLEN
@@ -492,18 +495,11 @@ EJ_OUTER:
     LDY #>PRIBUF
     JSR EJ_READ         ; GET CHARS: reads up to PLEN bytes; actual count in ICBLL/ICBLH
     LDX #CIOB1
-    LDA ICBLL,X         ; bytes actually transferred (lo)
-    STA J_PE
-    LDA ICBLH,X         ; bytes transferred (hi)
-    STA J_PE+1
-    ORA J_PE            ; test both bytes for zero
-    BNE EJ_O_HAVE
-    JMP ES_SCAN_EOF     ; zero bytes = T1 EOF: scan complete
+    LDY #0
+    JSR J_GOT           ; J_PE = PRIBUF + bytes read; C=0 = end of file (ENGUTIL.ASM)
+    BCS EJ_O_HAVE
+    JMP ES_SCAN_EOF     ; T1 EOF: scan complete
 EJ_O_HAVE:
-    LDA J_PE+1
-    CLC
-    ADC #>PRIBUF        ; PRIBUF is page-aligned, so J_PE = PRIBUF + bytes read
-    STA J_PE+1          ; J_PE now points one byte past the last T1 row read
 
     ; --- (re)open T2 .DAT on IOCB #4 for each new T1 batch ---
     LDA PL_TABS+4       ; T2 table name token
@@ -525,20 +521,13 @@ EJ_INNER:
     LDY #>SECBUF
     JSR EJ_READ         ; read up to SLEN bytes of T2 rows
     LDX #CIOB4
-    LDA ICBLL,X
-    STA J_SE
-    LDA ICBLH,X
-    STA J_SE+1
-    ORA J_SE
-    BNE EJ_I_HAVE
+    LDY #2
+    JSR J_GOT           ; J_SE = SECBUF + bytes read; C=0 = end of file
+    BCS EJ_I_HAVE
     JSR EJ_CLOS4        ; T2 EOF for this T1 batch: close T2
     JSR EJ_LEFTPASS     ; LEFT JOIN: emit T1 rows that never matched in this batch
     JMP EJ_OUTER        ; move to next T1 batch
 EJ_I_HAVE:
-    LDA J_SE+1
-    CLC
-    ADC #>SECBUF        ; convert bytes-read to end pointer (SECBUF + bytes)
-    STA J_SE+1
     ; Reset J_PP to the start of PRIBUF for each new T2 batch
     LDA #<PRIBUF
     STA J_PP
@@ -678,7 +667,7 @@ EJ_PN1:
 
 EJ_ERR:
     JSR EJ_CLOS4        ; close T2 (best-effort)
-    JMP ES_ERR_CLOSE    ; close T1 (IOCB #1) and SQLTEMP.DAT; report the CIO error
+    JMP ES_ERR_CLOSE    ; close T1 (IOCB #1) and SQLTEMP.TMP; report the CIO error
 
 ; =============================================================================
 ; EJ_LEFTPASS
@@ -861,7 +850,7 @@ EJ_E8:
     BEQ EJ_E8P
     JMP AG_ACCUM        ; fold this row into the accumulators (ENGGROUP.ASM)
 EJ_E8P:
-    ; Flush PROJBUF to SQLTEMP.DAT if one more projected row would overflow it.
+    ; Flush PROJBUF to SQLTEMP.TMP if one more projected row would overflow it.
     ; PROJBUF is 1024 bytes ($5A00-$5DFF); ES_PBUSED + ES_PSTRIDE >= $0400 triggers flush.
     LDA ES_PBUSED_L
     CLC

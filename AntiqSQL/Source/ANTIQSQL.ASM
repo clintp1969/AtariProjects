@@ -16,6 +16,16 @@
 
     icl 'TOKEQU.ASM'
 
+; --- default device for .DRIVE and .TEMP ---
+; Plain build: H1: (Altirra H: device).  Distribution build for real hardware:
+;   mads ANTIQSQL.ASM -o:..\ANTIQSQL.XEX -l:antiqsql.lst -d:RELEASE=1   -> D1:
+; build.bat makes the RELEASE build.  The banner shows which one this is.
+    .ifndef RELEASE
+DEFDRV = 'H'
+    .else
+DEFDRV = 'D'
+    .endif
+
 ; --- OS ---
 DOSVEC = $000A         ; DOS entry vector; JMP (DOSVEC) exits to DOS
 CIOV   = $E456         ; CIO entry: LDX #channel_offset; STA ICCOM,X; JSR CIOV
@@ -82,6 +92,8 @@ START:
     LDY #>BANNER
     JSR OUTS
     JSR FLUSH           ; print the banner line
+    JSR DB_CHK          ; warn if DOS allows too few open files (see DB_CHK below)
+    JSR AX_RUN          ; run AUTOEXEC.SQL if present (ENGSCR.ASM); returns only if absent
 
 ; =============================================================================
 ; PROMPT  Top of the interactive REPL.  Prints "SQL>", reads a line, tokenizes
@@ -97,6 +109,7 @@ PROMPT:
     BEQ PR_MAIN
     JMP DLM_BACK        ; resume the script (ENGSCR.ASM)
 PR_MAIN:
+    STA PG_CNT          ; A=0 from the BEQ above; reset page-line counter each statement
     JSR FLUSH           ; blank line before each new prompt
     LDA #<PRMSG
     LDY #>PRMSG
@@ -909,10 +922,12 @@ FL_SCR:
     STA OBUF,Y
     INC OLEN
     LDA #C_PUTCH        ; PUT CHARS (we supply $9B ourselves; PUT RECORD would double it)
+    JSR CIOOUT          ; write the line to the screen
+    JMP PG_LINE         ; ESC check and .PAGE line counting (ENGPAD.ASM)
 ; =============================================================================
 ; CIOOUT  Write OBUF (OLEN bytes) to IOCB #0 (E: screen editor) using command A.
-; Resets OLEN to 0.  Called by FLUSH (command = C_PUTCH) and by PR_MAIN
-; (command = C_PUTCH, used to print "SQL>" without a newline).
+; Resets OLEN to 0.  Called by FLUSH (screen output) and by PR_MAIN (prints the
+; "SQL>" prompt without a newline -- no pagination for that call).
 ; Clobbers A, X (CIOV may clobber registers).
 ; =============================================================================
 CIOOUT:
@@ -995,7 +1010,17 @@ WN18: dta c'/',0
 WN19: dta c'NEG',0
 WN20: dta c'NULL',0
 
-BANNER:   dta c'AntiqSQL v1.0 - .QUIT TO EXIT',0
+; Banner: clear screen ($7D), title with the build's default device, then a
+; second line ($9B = EOL inside the string) with the build stamp.  build.bat /
+; buildrelease.bat write BUILDID.ASM (one "dta c'BUILD yyyy-mm-dd hh:mm DEV'"
+; line, REL for release) and pass -d:STAMP=1; a plain MADS run has no stamp.
+BANNER:   dta $7D,c'AntiqSQL v1.0 (',DEFDRV,c'1:) - .QUIT TO EXIT',$9B
+    .ifdef STAMP
+    icl 'BUILDID.ASM'
+    .else
+    dta c'BUILD: MANUAL (NO STAMP)'
+    .endif
+    dta 0
 PRMSG:    dta c'SQL>',0
 TOKMSG:   dta c' TOKENS',0
 TKONMSG:  dta c'TOKEN LIST ON',0
@@ -1038,12 +1063,32 @@ ENGMSGHI:
     dta >ENGMSG3,>ENGMSG1,>ENGMSG2,>ENGMSG4,>ENGMSG5,>ENGMSG6,>ENGMSG7,>ENGMSG8,>ENGMSG9,>ENGMSG10
     dta >ENGMSG11,>ENGMSG12,>ENGMSG13
 
+; #############################################################################
+; ##  TODO FOR THE USER DOCUMENTATION: DOS OPEN-FILE LIMIT (CIO ERROR 161)  ##
+; #############################################################################
+; Atari DOS 2.x keeps one 128-byte sector buffer per open D: file.  The count
+; is the byte at $0709 (1801), default 3.  Any D: drive counts, including the
+; DOS 2.5 RAMdisk D8:.  AntiqSQL can have up to SIX D: files open at once:
+;   #1 table   #2 .LOAD script   #3 SQLTEMP.TMP   #4 JOIN 2nd table
+;   #5 ORDER BY merge / .IMPORT CSV   #6 INTO OUTFILE
+; e.g. a JOIN run from a script needs 4 and fails with CIO ERROR 161
+; ("too many open files") under a stock DOS.  H: (Altirra) has no limit.
+; Users must set 6 buffers and save DOS: POKE 1801,6 (or Altirra debugger
+; "e 709 6"), then DOS menu option H (Write DOS Files) to the boot disk,
+; then reboot.  Each extra buffer costs 128 bytes of MEMLO (3 more = 384;
+; DOS 2.5 + N: handler measured $23ED before, so still below $2800).
+; Ship release ATRs with DOS already set to 6.
+; #############################################################################
+; The check itself is DB_CHK in ENGSCR.ASM (called from START and from
+; .DRIVE / .TEMP); only its message lives here.
+DB_MSG:   dta c'WARNING: DOS FILE LIMIT < 6 (1801)',0
+
 ; =============================================================================
 ; Third DOS load segment at $6100.
 ; The main code segment ($2800-~$4FFF) is nearly full; new features go here.
 ; Segment holds: ENGJOIN, ENGREAL, ENGEXPR, ENGORDER, ENGOUTF, ENGGROUP,
-; ENGDEL, ENGSCR, ENGUPD, ENGVAC, ENGINSEL, ENGFUNC, ENGIMP (in that order).
-; Must end below OBPL ($9800); the ORDER BY / JOIN buffers live at $9800-$BBFF.
+; ENGDEL, ENGSCR, ENGUPD, ENGVAC, ENGINSEL, ENGFUNC, ENGIMP, ENGPAD, ENGDIST.
+; Must end below OBPL ($9D00); the ORDER BY / JOIN buffers live at $9D00-$BBFF.
 ; Check antiqsql.lst for the current top address.
 ; =============================================================================
     .if * > $6100
@@ -1063,8 +1108,10 @@ ENGMSGHI:
     icl 'ENGINSEL.ASM'
     icl 'ENGFUNC.ASM'
     icl 'ENGIMP.ASM'
+    icl 'ENGPAD.ASM'
+    icl 'ENGDIST.ASM'
     .if * > OBPL
-    .error "$6100 segment runs into the ORDER BY buffers at OBPL ($9800)"
+    .error "$6100 segment runs into the ORDER BY buffers at OBPL ($9D00)"
     .endif
 
     run START   ; after all load segments; DOS jumps here on load

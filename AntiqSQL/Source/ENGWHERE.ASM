@@ -597,7 +597,7 @@ EW_DO_COL:
     BNE EW_CP_FOUND
     ; column not found: close files and report error (EERR never returns)
     JSR EF_CLOS         ; close source .DAT (IOCB #1)
-    JSR LS_CLOS         ; close SQLTEMP.DAT (IOCB #3)
+    JSR LS_CLOS         ; close SQLTEMP.TMP (IOCB #3)
     LDA #EM_BADCOL      ; "COLUMN NOT FOUND"
     JMP EERR
 
@@ -1288,7 +1288,7 @@ EW_LIKE_NULL:
     JMP EW_PUSH_NULL    ; non-CHAR or NULL operand -> NULL result
 
 ; --- static data: SELECT / display / engine ---
-TEMPDAT:    dta c'H1:SQLTEMP.DAT',$9B  ; filename string for the primary result file
+TEMPDAT:    dta c'H1:SQLTEMP.TMP',$9B  ; filename string for the primary result file
 BITMASK:    dta 1,2,4,8,16,32,64,128  ; bit masks for null-bitmap manipulation (bit j = 1<<j)
 
 ; Non-ZP copies of display parameters (survive CIOV trashing EROW=$E8 etc.)

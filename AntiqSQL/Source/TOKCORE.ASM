@@ -71,9 +71,9 @@ NEXT:
     BCS WORD            ; C=1: letter or '_' -> start of a keyword/identifier
     JSR ISDIGIT
     BCS NUMBER          ; C=1: digit -> numeric literal
-    CMP #$27            ; $27 = single-quote '
+    CMP #$27            ; $27 = single-quote 
     BEQ STRING
-    CMP #$22            ; $22 = double-quote "
+    CMP #$22            ; $22 = double-quote 
     BEQ STRING
     JMP SYMBOL          ; anything else: punctuation / operator
 SKIP:

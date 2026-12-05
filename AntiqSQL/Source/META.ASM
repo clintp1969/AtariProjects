@@ -43,7 +43,7 @@ IC2BLH = $369
 IC2AX1 = $36A           ; IOCB #2 AUX1 (open mode)
 IC2AX2 = $36B           ; IOCB #2 AUX2
 
-; --- IOCB #3 for SELECT SQLTEMP.DAT (IOCB #2 stays open for DOLOAD .LOAD) ---
+; --- IOCB #3 for SELECT SQLTEMP.TMP (IOCB #2 stays open for DOLOAD .LOAD) ---
 ; Channel 3 = $340 + 3*$10 = $370.
 CIOB3  = $30            ; LDX value to select IOCB #3 for CIOV ($340 + $30 = $370)
 IC3COM = $372
@@ -132,6 +132,18 @@ DM_GOSCHEMA:
 DM_GOLOAD:
     JMP DOLOAD          ; load and execute a SQL script file
 DM_GOQUIT:
+    ; delete the temp files SQLTEMP.TMP and SQLTMP2-4.TMP on the .TEMP device
+    ; (errors such as file not found are ignored), then exit to DOS
+    LDA #0
+    STA OB_BASE         ; OB_FNAME index 0..3 = SQLTEMP, SQLTMP2, 3, 4
+    LDA #3
+    STA CI
+DM_QDEL:
+    LDA CI
+    JSR OB_FNAME        ; FNAME = .TEMP device + temp file name (ENGORDER.ASM)
+    JSR EF_DEL          ; XIO 33 delete on IOCB #1 (ENGUTIL.ASM)
+    DEC CI
+    BPL DM_QDEL
     JMP (DOSVEC)        ; exit to DOS via the DOS jump vector
 DM_GOTOKENS:
     JMP DOTOKENS        ; toggle token-listing mode
@@ -909,7 +921,7 @@ LF_GETN:
 
 ; =============================================================================
 ; LS_OPEN / LS_CLOS / LS_PUTN / LS_GETN  IOCB #3 wrappers for the SELECT
-; result file (SQLTEMP.DAT and friends).  IOCB #3 is separate from IOCB #2
+; result file (SQLTEMP.TMP and friends).  IOCB #3 is separate from IOCB #2
 ; (DOLOAD script) so both can be open simultaneously during ".LOAD ... SELECT".
 ; LS_OPEN: A = CIO access mode (8=write, 4=read, 9=append); uses FNAME.
 ; LS_PUTN: A(lo)/Y(hi) = buffer; X = byte count. Writes X bytes.

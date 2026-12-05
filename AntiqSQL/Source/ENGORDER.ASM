@@ -15,28 +15,28 @@
 ;   Phase 1 (first OB_FLUSH call):
 ;     - Build row pointers (lo in OBPL, hi in OBPH) for all rows in PROJBUF.
 ;     - Insertion-sort the pointer arrays using OB_CMP.
-;     - Write the rows in sorted order to SQLTEMP.DAT (IOCB #3).
+;     - Write the rows in sorted order to SQLTEMP.TMP (IOCB #3).
 ;     - If the whole result fits in one PROJBUF flush, this is the entire sort.
 ;   Phase 2 (every subsequent OB_FLUSH):
 ;     - Insertion-sort the new batch (same as phase 1).
 ;     - Close the current result file (IOCB #3).
 ;     - Open the other temp file (IOCB #5 for reading, IOCB #3 for writing).
 ;     - Merge the sorted file with the sorted batch: file rows win ties (stable).
-;     - Toggle OB_CUR (0=SQLTEMP.DAT, 1=SQLTMP2.DAT) to track which file is current.
+;     - Toggle OB_CUR (0=SQLTEMP.TMP, 1=SQLTMP2.TMP) to track which file is current.
 ;
 ; Buffers:
-;   OBPL  $9800   row pointer low bytes  (up to 256 pointers)
-;   OBPH  $9900   row pointer high bytes
-;   MRGBUF $9A00  one row from the previous file during merge
+;   OBPL  $9D00   row pointer low bytes  (up to 256 pointers)
+;   OBPH  $9E00   row pointer high bytes
+;   MRGBUF $9F00  one row from the previous file during merge
 ; IOCBs:
 ;   #3  writes the output temp file (via LS_PUTN from ENGSELECT.ASM)
 ;   #5  reads the previous sorted file during merge (OB_OPEN5/OB_CLOS5)
 ; =============================================================================
 
 OB_MAX = 4              ; maximum ORDER BY keys
-OBPL   = $9800          ; sort: row pointer lo bytes, one per row (up to 256 rows)
-OBPH   = $9900          ; sort: row pointer hi bytes (parallel to OBPL)
-MRGBUF = $9A00          ; merge: holds one row read from the previous sorted file
+OBPL   = $9D00          ; sort: row pointer lo bytes, one per row (up to 256 rows)
+OBPH   = $9E00          ; sort: row pointer hi bytes (parallel to OBPL)
+MRGBUF = $9F00          ; merge: holds one row read from the previous sorted file
 CIOB5  = $50            ; IOCB #5 offset (=$50; base=$300, channel 5 = $300+$50=$350)
 
 ; Zero-page pointer pairs for OB_CMP (free in engine phase, outside FP ZP)
@@ -116,7 +116,7 @@ OBP_NEXT:
 ; -----------------------------------------------------------------------------
 OB_SETUP:
     LDA #0
-    STA OB_CUR          ; start with SQLTEMP.DAT (index 0) as the current result file
+    STA OB_CUR          ; start with SQLTEMP.TMP (index 0) as the current result file
     STA OB_NFL          ; flush count = 0
     STA OB_BASE         ; base 0: use SQLTEMP/SQLTMP2; GROUP BY phase 2 sets base=2
     LDA GB_N
@@ -129,6 +129,7 @@ OB_SETUP:
 OBS_PLAIN:
     JSR OB_RESOLVE      ; resolve the active sort keys (GROUP BY or ORDER BY)
     JSR AG_CHECK        ; verify plain select columns are GROUP BY keys (ENGGROUP.ASM)
+    JSR DS_SETUP        ; DISTINCT state (ENGDIST.ASM)
     JMP IS_SETUP        ; INSERT/CREATE..SELECT validation (ENGINSEL.ASM); returns via RTS
 
 ; OB_RESOLVE  Resolve OB_TOK[0..OB_N) to projected column descriptors.
@@ -352,8 +353,8 @@ OBCO_D:
 ;  - Every flush after the first rewrites the whole sorted file so far, so the
 ;    merge I/O grows with the square of the number of flushes.  The batch is
 ;    only PROJBUF (1KB; 9 rows for a 109-byte cross-join row).
-;  - Cheapest real gain, single-table SELECT: sort the batch in PRIBUF ($9B00,
-;    5.25KB, idle when there is no join) instead of PROJBUF, about 36x less merge
+;  - Cheapest real gain, single-table SELECT: sort the batch in PRIBUF ($A000,
+;    4KB, idle when there is no join) instead of PROJBUF, about 36x less merge
 ;    I/O.  Still capped at 255 rows per batch by OBPL/OBPH.
 ;  - With 255-row batches, replace the insertion sort below (up to ~32K
 ;    OB_CMP calls) with a shell sort (a few thousand).
@@ -391,6 +392,7 @@ OBF_P1:
     LDA OB_OFFH
     ADC #>PROJBUF       ; absolute address hi (carry from lo addition)
     STA OBPH,X
+    JSR DS_NROW         ; DISTINCT: normalize the row (ENGDIST.ASM)
     INC OB_NR
     LDA OB_OFFL
     CLC
@@ -430,7 +432,7 @@ OBS_J:
     STA OB_PB
     LDA OB_KEYH
     STA OB_PB+1
-    JSR OB_CMP          ; returns $FF if PA < PB (PA goes before the key)
+    JSR DS_CMP          ; OB_CMP (+ raw bytes for DISTINCT); $FF if PA < PB
     BMI OBS_PUT         ; row[j-1] sorts before key: insert here
     BEQ OBS_PUT         ; equal: stop shifting (stable sort: file row wins in merge)
     ; row[j-1] sorts after key: shift it right to make room
@@ -474,7 +476,7 @@ OBF_MERGE:
     ; --- Phase 2: merge sorted file (IOCB #5) with sorted batch -> other file (IOCB #3) ---
     JSR LS_CLOS         ; close the current output file (all previous rows are there)
     ; Open the current result file for reading on IOCB #5
-    LDA OB_CUR          ; 0=SQLTEMP.DAT, 1=SQLTMP2.DAT
+    LDA OB_CUR          ; 0=SQLTEMP.TMP, 1=SQLTMP2.TMP
     JSR OB_FNAME        ; build the filename in FNAME
     JSR OB_OPEN5        ; open for read on IOCB #5
     BMI OBF_ERR
@@ -505,7 +507,7 @@ OBM_LP:
     STA OB_PB           ; OB_PB -> file row in MRGBUF
     LDA #>MRGBUF
     STA OB_PB+1
-    JSR OB_CMP          ; $FF (N=1) = batch row sorts first; file wins ties
+    JSR DS_CMP          ; $FF (N=1) = batch row sorts first; file wins ties
     BMI OBM_B           ; batch row < file row: write the batch row first
 OBM_F:
     ; Write the file row (MRGBUF) and read the next one
@@ -789,8 +791,8 @@ OBRF_LP:
 ;   Input:  A = file index relative to OB_BASE (0 for the current result file,
 ;               1 for the merge partner).  OB_BASE = 0 for ORDER BY only,
 ;               OB_BASE = 2 for GROUP BY phase 2 (uses SQLTMP3/4 instead).
-;   Output: FNAME = "H1:SQLTEMP.DAT\9B" when A+OB_BASE=0,
-;           FNAME = "H1:SQLTMPn.DAT\9B" when A+OB_BASE=1/2/3 (n='2'/'3'/'4').
+;   Output: FNAME = "H1:SQLTEMP.TMP\9B" when A+OB_BASE=0,
+;           FNAME = "H1:SQLTMPn.TMP\9B" when A+OB_BASE=1/2/3 (n='2'/'3'/'4').
 ;           DEV_TMP may replace "H1:" with the configured .TEMP device prefix.
 ;   Clobbers: A, X, Y.
 ;   Called by: OB_FLUSH (to open and alternate between the two temp files).
@@ -800,14 +802,14 @@ OB_FNAME:
     TAY                     ; save index; Y=0 -> SQLTEMP, Y>0 -> SQLTMPn
     LDX #0
 OBFN_LP:
-    LDA TEMPDAT,X           ; copy "H1:SQLTEMP.DAT\9B" from static string
+    LDA TEMPDAT,X           ; copy "H1:SQLTEMP.TMP\9B" from static string
     STA FNAME,X
     INX
     CMP #$9B                ; $9B = Atari EOL (end-of-string sentinel)
     BNE OBFN_LP
     JSR DEV_TMP             ; patch device prefix (default H1:); preserves Y
     TYA
-    BEQ OBFN_RTS            ; Y=0: SQLTEMP.DAT, done
+    BEQ OBFN_RTS            ; Y=0: SQLTEMP.TMP, done
     CLC
     ADC #'1'                ; Y=1 -> '2', Y=2 -> '3', Y=3 -> '4' (ASCII digit)
     STA FNAME+9             ; overwrite the last 'P' digit position: ...TMP + digit
@@ -857,8 +859,8 @@ OB_KT:   dta 0,0,0,0    ; schema type of the key: 1=INT, 2=REAL, 3=CHAR
 
 ; State variables (set by OB_SETUP / OB_FLUSH):
 OB_CUR:  dta 0          ; which temp file currently holds the sorted result:
-                         ;   0 -> SQLTEMP.DAT (or SQLTMP3.DAT if OB_BASE=2)
-                         ;   1 -> SQLTMP2.DAT (or SQLTMP4.DAT)
+                         ;   0 -> SQLTEMP.TMP (or SQLTMP3.TMP if OB_BASE=2)
+                         ;   1 -> SQLTMP2.TMP (or SQLTMP4.TMP)
                          ; OB_FNAME uses OB_CUR to build the right filename.
 OB_BASE: dta 0          ; base file index: 0 for plain ORDER BY (SQLTEMP/2),
                          ;   2 for GROUP BY phase 2 output (SQLTMP3/4)

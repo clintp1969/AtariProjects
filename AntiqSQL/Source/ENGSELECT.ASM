@@ -21,7 +21,7 @@
 ;
 ; IOCBs:
 ;   IOCB #1 ($350)  source .SCH then .DAT reads (EF_OPEN / EF_GETN / EF_CLOS).
-;   IOCB #3 ($370)  SQLTEMP.DAT: write during scan, read for display
+;   IOCB #3 ($370)  SQLTEMP.TMP: write during scan, read for display
 ;                   (LS_OPEN / LS_CLOS / LS_GETN in META.ASM).
 ;   IOCB #6 ($3A0)  INTO OUTFILE output (OF_OPEN / OF_CLOSE in ENGOUTF.ASM).
 ;
@@ -40,7 +40,7 @@
 ;   ECIDX         $EB      column loop counter (project / stride-calc phases).
 ;
 ; Buffers:
-;   PROJBUF  $5A00  1 KB spool; flushed to SQLTEMP.DAT when it fills.
+;   PROJBUF  $5A00  1 KB spool; flushed to SQLTEMP.TMP when it fills.
 ;   READBUF  $5800  current source row during scan; projected row during display.
 ;   EI_SCH   $5500  schema; for a JOIN holds the merged T1+T2 schema.
 ;   COLBUF   $5420  projection map: COLBUF[j] = schema column index for column j.
@@ -60,7 +60,7 @@
 ;        SELECT * -> schema stride - 1 (drop status) + 2 (row-number prefix).
 ;        Column list -> ES_CALC_PSTRIDE: build COLBUF, sum col sizes, add bitmap.
 ;   5. OB_SETUP (ENGORDER.ASM): resolve ORDER BY keys into projected columns.
-;   6. Open SQLTEMP.DAT for write (IOCB #3, mode 8 = create/truncate).
+;   6. Open SQLTEMP.TMP for write (IOCB #3, mode 8 = create/truncate).
 ;   7. Open NAME.DAT for read (IOCB #1, mode 4).
 ;   8. Scan loop: for each live row that passes WHERE (EW_PRED):
 ;        aggregates with no GROUP BY -> AG_ACCUM only;
@@ -158,8 +158,8 @@ ES_PSTRIDE_OK:
     STA ES_ROWNUM_L
     STA ES_ROWNUM_H
 
-    ; --- open SQLTEMP.DAT for write (IOCB #3, mode 8 = create/truncate write) ---
-    ; ES_FNAME_TEMP builds FNAME to either SQLTEMP.DAT or SQLTMP2.DAT depending
+    ; --- open SQLTEMP.TMP for write (IOCB #3, mode 8 = create/truncate write) ---
+    ; ES_FNAME_TEMP builds FNAME to either SQLTEMP.TMP or SQLTMP2.TMP depending
     ; on how many ORDER BY merge passes have run (OB_CUR in ENGORDER.ASM).
     JSR ES_FNAME_TEMP
     LDA #8              ; CIO mode 8 = open for write (create/truncate)
@@ -237,7 +237,7 @@ ES_NOAGG:
     ADC #0              ; propagate carry from low byte into high byte
     CMP #4              ; high byte >= 4 means total >= $0400 = 1024
     BCC ES_NO_FLUSH
-    JSR ES_FLUSH_PROJ   ; write PROJBUF to SQLTEMP.DAT; C=1 on error
+    JSR ES_FLUSH_PROJ   ; write PROJBUF to SQLTEMP.TMP; C=1 on error
     BCS ES_ERR_CLOSE    ; flush failed: close and report error
 ES_NO_FLUSH:
     JSR ES_PROJECT      ; append this row to PROJBUF
@@ -259,9 +259,9 @@ ES_SCAN_EOF:
     JSR ES_FLUSH_PROJ
     BCS ES_ERR_LCLOSE
 ES_SKIP_FINAL:
-    JSR LS_CLOS         ; close SQLTEMP.DAT write (IOCB #3)
+    JSR LS_CLOS         ; close SQLTEMP.TMP write (IOCB #3)
 
-    ; --- reopen SQLTEMP.DAT for read (IOCB #3, mode 4) ---
+    ; --- reopen SQLTEMP.TMP for read (IOCB #3, mode 4) ---
     ; ES_FNAME_TEMP must rebuild FNAME: the scan just had NAME.DAT in it.
     JSR ES_FNAME_TEMP   ; rebuild FNAME for the result file (SQLTEMP or SQLTMP2)
     LDA #4
@@ -280,13 +280,17 @@ ES_OF_OK:
     ; precompute display parameters and print the column name header line
     JSR ES_DISP_INIT    ; sets DISP_NCOLS / DISP_DSTART; calls ES_PRINT_HDR
 
-    ; --- display loop: read one projected row at a time from SQLTEMP.DAT ---
+    ; --- display loop: read one projected row at a time from SQLTEMP.TMP ---
 ES_DISP:
+    JSR LM_ES           ; LIMIT reached? (ENGOUTF.ASM)
+    BCS ES_DISP_EOF
     LDA #<READBUF       ; destination: reuse READBUF for the display read
     LDY #>READBUF
     LDX DISP_STRIDE     ; projected row stride (DISP_STRIDE = non-ZP copy of ES_PSTRIDE)
     JSR LS_GETN         ; read one projected row from IOCB #3
     BMI ES_DISP_EOF     ; N set = CIO error or EOF (status byte $88 or similar)
+    JSR DS_SKIP         ; DISTINCT: same as the previous row? (ENGDIST.ASM)
+    BCS ES_DISP
     ; 16-bit increment: INC low; carry into high if low wraps to 0
     INC ES_NROWS
     BNE ES_DISP_CNT
@@ -295,7 +299,7 @@ ES_DISP_CNT:
     JSR ES_PRINT_ROW    ; print one row to screen (and INTO OUTFILE if open)
     JMP ES_DISP
 ES_DISP_EOF:
-    JSR LS_CLOS         ; close SQLTEMP.DAT read (IOCB #3); file left on disk
+    JSR LS_CLOS         ; close SQLTEMP.TMP read (IOCB #3); file left on disk
     JSR OF_CLOSE        ; close INTO OUTFILE if open (ENGOUTF.ASM)
 
     ; print "n rows returned" using OUTDEC16 (unsigned 16-bit decimal)
@@ -303,11 +307,11 @@ ES_DISP_EOF:
     STA EI_LO
     LDA ES_NROWS+1
     STA EI_HI
-    JSR OUTDEC16
+    JSR ST_NUM          ; "--- " + the count (ENGPAD.ASM)
     LDA #<ES_ROWSMSG
     LDY #>ES_ROWSMSG
     JSR OUTS            ; " rows returned"
-    JSR FLUSH
+    JSR ST_END          ; " ---" and flush
     CLC                 ; success: carry clear back to ENGINE
     RTS
 
@@ -622,7 +626,7 @@ ESPRJ_RET:
     RTS
 
 ; =============================================================================
-; ES_FLUSH_PROJ  Write ES_PBUSED bytes from PROJBUF to IOCB #3 (SQLTEMP.DAT).
+; ES_FLUSH_PROJ  Write ES_PBUSED bytes from PROJBUF to IOCB #3 (SQLTEMP.TMP).
 ; If ORDER BY is active (OB_N > 0): hand the buffer to OB_FLUSH (ENGORDER.ASM)
 ; for in-place sort and external-merge write.
 ; Otherwise: direct CIO write (C_PUTCH = 11) to IOCB #3.
@@ -634,6 +638,7 @@ ESPRJ_RET:
 ; =============================================================================
 ES_FLUSH_PROJ:
     LDA OB_N            ; OB_N = number of ORDER BY keys; 0 = no ORDER BY
+    ORA DS_ACT          ; DISTINCT also needs the sort (ENGDIST.ASM)
     BEQ ESFP_RAW
     JMP OB_FLUSH        ; ORDER BY: sort PROJBUF rows, write/merge (ENGORDER.ASM)
 ESFP_RAW:
@@ -662,15 +667,15 @@ ESFP_ERR:
 
 ; =============================================================================
 ; ES_FNAME_TEMP  Set FNAME to the current result temp file name.
-; During ORDER BY, the result ping-pongs between SQLTEMP.DAT (OB_CUR=0) and
-; SQLTMP2.DAT (OB_CUR=1) on each merge pass.  After all merges, OB_CUR holds
+; During ORDER BY, the result ping-pongs between SQLTEMP.TMP (OB_CUR=0) and
+; SQLTMP2.TMP (OB_CUR=1) on each merge pass.  After all merges, OB_CUR holds
 ; the index of the file that contains the final sorted result.
 ; OB_FNAME (ENGORDER.ASM) looks up the name from a table using OB_CUR.
 ; This is a tail-call: OB_FNAME's RTS returns directly to ES_FNAME_TEMP's caller.
 ; =============================================================================
 ES_FNAME_TEMP:
-    LDA OB_CUR          ; 0 = SQLTEMP.DAT, 1 = SQLTMP2.DAT
-    JMP OB_FNAME        ; tail-call: builds "H1:SQLTEMP.DAT" or "H1:SQLTMP2.DAT"
+    LDA OB_CUR          ; 0 = SQLTEMP.TMP, 1 = SQLTMP2.TMP
+    JMP OB_FNAME        ; tail-call: builds "H1:SQLTEMP.TMP" or "H1:SQLTMP2.TMP"
 
 ; =============================================================================
 ; ES_DISP_INIT  Compute display parameters and print the column header line.
@@ -719,7 +724,8 @@ ESDI_DONE:
     LDA #0
     STA ES_NROWS        ; reset row counter before the display loop
     STA ES_NROWS+1
-    JMP ES_PRINT_HDR    ; tail-call: ES_PRINT_HDR's RTS returns to ES_DISP_INIT's caller
+    JMP PW_PREP         ; ENGPAD.ASM: measure column widths, decide on padding,
+                        ; then tail-call ES_PRINT_HDR (its RTS returns to our caller)
 
 ; =============================================================================
 ; ES_PRINT_HDR  Print the column name header line, then FLUSH.
@@ -736,12 +742,9 @@ ESPH_LOOP:
     LDA ES_SCIIDX
     CMP DISP_NCOLS      ; BCS exits when ES_SCIIDX == DISP_NCOLS
     BCS ESPH_DONE
-    ; print separator before every column except the first
-    LDA ES_SCIIDX
-    BEQ ESPH_NO_SP      ; Z=1: first column, skip separator
-    LDA OF_SEP          ; OF_SEP = ' ' normally; ',' when INTO OUTFILE CSV is active
-    JSR OUTC
-ESPH_NO_SP:
+    ; separator before every column except the first (' ', ',' for CSV, or
+    ; padding + '|'), and note where this column starts (ENGPAD.ASM)
+    JSR PW_SEP
     ; resolve schema col index -> EVEC
     LDX PL_NCOL
     BEQ ESPH_STAR_EV    ; Z=1: SELECT * -> col index = ES_SCIIDX
@@ -766,14 +769,14 @@ ESPH_NM_DONE:
     INC ES_SCIIDX
     JMP ESPH_LOOP
 ESPH_DONE:
-    JSR FLUSH           ; send the header line to the screen (or OUTFILE)
-    RTS
+    JSR PW_HEND         ; send the header line (inverse video on the screen);
+    RTS                 ; in the measuring pass: record widths, discard it
 
 ; =============================================================================
 ; ES_PRINT_ROW  Print one projected row from READBUF.
 ;
 ; Entry:
-;   READBUF  holds the projected row read from SQLTEMP.DAT.
+;   READBUF  holds the projected row read from SQLTEMP.TMP.
 ;            Layout: [row_num_lo][row_num_hi][null_bitmap][col0 bytes][col1 bytes]...
 ;   DISP_DSTART  byte offset of the first column's data (past row-num + null bitmap).
 ;   DISP_NCOLS   number of columns to print.
@@ -799,12 +802,9 @@ ESPR_LOOP:
     LDA ES_SCIIDX
     CMP DISP_NCOLS      ; BCS exits when all columns printed
     BCS ESPR_DONE
-    ; print separator before every column except the first
-    LDA ES_SCIIDX
-    BEQ ESPR_NO_SP
-    LDA OF_SEP          ; ' ' normally; ',' for INTO OUTFILE CSV
-    JSR OUTC            ; OUTC saves Y to OUTY ($8E) and restores; never calls CIOV
-ESPR_NO_SP:
+    ; separator before every column except the first (' ', ',' for CSV, or
+    ; padding + '|'), and note where this column starts (ENGPAD.ASM)
+    JSR PW_SEP
     ; resolve the schema col index and set EVEC -> schema record
     ; EI_SETSCHP: EVEC = EI_SCH + 12 + (A * 16)  (16 bytes per schema col record)
     LDX PL_NCOL
@@ -850,8 +850,8 @@ ESPR_NEXT:
     INC ES_SCIIDX
     JMP ESPR_LOOP
 ESPR_DONE:
-    JSR FLUSH           ; send the row to screen (and OUTFILE if open)
-    RTS
+    JSR PW_END          ; send the row to screen (or OUTFILE if open);
+    RTS                 ; in the measuring pass: record widths, discard it
 
 ; =============================================================================
 ; ES_PRINT_COL  Print one column value from READBUF and advance EI_SZ.

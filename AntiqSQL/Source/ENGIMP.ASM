@@ -229,10 +229,12 @@ IM_F1:
     STA EI_LO
     LDA IM_NH
     STA EI_HI
-    JSR OUTDEC16        ; print the row count
+    JSR ST_NUM          ; "--- " + the row count (ENGPAD.ASM)
     LDA #<IM_MDONE
     LDY #>IM_MDONE
-    JMP VC_MSG          ; print " ROWS IMPORTED" and continue
+    JSR OUTS            ; " rows imported"
+    JSR ST_END          ; " ---" and flush
+    JMP DLM_CONT        ; continue the script / back to the prompt
 
 IM_CIO:
     JSR CIO_SCAN        ; save CIO status BEFORE closing channels
@@ -344,7 +346,7 @@ IMC_LP:
 
 ; -----------------------------------------------------------------------------
 ; IM_GETC  Return the next byte from the CSV file in A (C=0), or C=1 at EOF.
-;   Reads IOCB #5 in 255-byte blocks into IM_BLK ($9B00).  IM_BP/IM_BN track
+;   Reads IOCB #5 in 255-byte blocks into IM_BLK ($A000).  IM_BP/IM_BN track
 ;   the current position and bytes available in the block.  IM_EOF is set when
 ;   a read returns fewer than 255 bytes (last block).
 ;   Uses EJ_READ (ENGJOIN.ASM) which calls CIO with J_LENL/J_LENH as the

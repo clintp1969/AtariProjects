@@ -337,6 +337,8 @@ UPJ_RUN:
     LDA #EM_SELFUP               ; same table on both sides
     JMP EERR
 UPJ_GO:
+    LDA #0
+    STA JG_EOF+2                 ; J_GOT short-read flag for T2 (ENGUTIL.ASM)
     JSR ED_OPENU                 ; open T1.DAT in update mode (12) on IOCB #1
 UPJ_BATCH:
     LDA #0
@@ -426,20 +428,12 @@ UPJ_IN:
     LDY #>SECBUF
     JSR EJ_READ                  ; read a SECBUF batch from T2
     LDX #CIOB4
-    LDA ICBLL,X                  ; bytes actually read (lo)
-    STA J_SE
-    LDA ICBLH,X                  ; bytes actually read (hi)
-    STA J_SE+1
-    ORA J_SE
-    BNE UPJ_IN2                  ; got some bytes: process the batch
+    LDY #2
+    JSR J_GOT                    ; J_SE = SECBUF + bytes read; C=0 = end of file (ENGUTIL.ASM)
+    BCS UPJ_IN2
     JSR EJ_CLOS4                 ; T2 exhausted: close IOCB #4
     JMP UPJ_NEXTB
 UPJ_IN2:
-    ; convert byte count to end pointer: J_SE = SECBUF + bytes_read
-    LDA J_SE+1
-    CLC
-    ADC #>SECBUF
-    STA J_SE+1                   ; J_SE lo is already the byte count lo; add SECBUF hi
     LDA #0
     STA UPJ_I                    ; UPJ_I: index into the T1 batch
     LDA #<PRIBUF

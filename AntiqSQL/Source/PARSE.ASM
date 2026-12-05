@@ -296,6 +296,7 @@ CMDHI:
 ; PSELECT  Grammar: SELECT [DISTINCT] (* | item {, item}) FROM tref {join}
 ;                   [WHERE cond] [GROUP BY key {, key}]
 ;                   [ORDER BY key [ASC|DESC] {, ...}]
+;                   [LIMIT n]
 ;                   [INTO OUTFILE('name', TEXT|CSV)]
 PSELECT:
     LDA #K_DISTINCT
@@ -330,7 +331,7 @@ SE4:
     BCC SE6
     JSR OB_PARSE        ; BY key [ASC|DESC] {, ...} (ENGORDER.ASM)
 SE6:
-    JMP OF_PARSE        ; optional INTO OUTFILE; tail call (ENGOUTF.ASM)
+    JMP LM_PARSE        ; optional LIMIT n, then INTO OUTFILE; tail call (ENGOUTF.ASM)
 
 ; SELITEM  Parse one SELECT list item.
 ; Grammar: col | (COUNT|SUM|AVG|MIN|MAX) '(' ('*' | expr) ')' [[AS] alias]
@@ -599,6 +600,8 @@ TR0:
     LDA TOKBUF,X        ; peek at current token type
     CMP #T_ID
     BNE TR2             ; not an identifier: no alias
+    JSR TR_LIM          ; "FROM t LIMIT n": LIMIT is not an alias
+    BCS TR2
 TR1:
     JSR EXPID           ; consume alias identifier; A = token offset
     TAY                 ; Y = alias token offset
@@ -618,6 +621,19 @@ TR2:
     LDA #$FF
     STA PL_TABS+3,X     ; [+3] ON code start ($FF; JOINS fills this in later)
     INC PL_NTAB
+    RTS
+
+; TR_LIM  C=1 if the current token is the word LIMIT.  PT is left unchanged
+; (OF_WORD consumes on a match, so PT is restored); Y = $FF (no alias).
+TR_LIM:
+    LDA PT
+    PHA
+    LDA #<LM_W
+    LDY #>LM_W
+    JSR OF_WORD
+    PLA
+    STA PT
+    LDY #$FF
     RTS
 
 ; COLDEF  Grammar: name (INT [IDENTITY] | REAL | CHAR '(' number ')')

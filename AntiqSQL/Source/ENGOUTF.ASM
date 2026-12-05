@@ -14,6 +14,95 @@
 CIOB6  = $60            ; IOCB #6 offset for CIOV: 6 * $10 = $60 (IOCB #6 base $03A0)
 
 ; -----------------------------------------------------------------------------
+; LM_PARSE  From PSELECT after ORDER BY:  [LIMIT n]  then INTO OUTFILE.
+; n is a whole number 0-65535 kept in LM_L/LM_H; no LIMIT = $FFFF.  LIMIT is
+; matched as a name (like OUTFILE), not a keyword.  The display loop
+; (ES_DISP), the padding measure pass (PW_PREP) and INSERT/CREATE ... SELECT
+; (IS_RUN) stop once n rows are done, so LIMIT applies after ORDER BY and
+; GROUP BY and the row count shows the rows actually returned.
+; -----------------------------------------------------------------------------
+LM_PARSE:
+    LDA #$FF
+    STA LM_L
+    STA LM_H            ; default: no limit
+    LDA #<LM_W
+    LDY #>LM_W
+    JSR OF_WORD
+    BCS LMP_GO
+    JMP OF_PARSE        ; no LIMIT
+LMP_GO:
+    LDA #T_NUM
+    LDY #M_VALUE
+    JSR EXPT            ; A = the number token
+    TAX
+    LDA TOKBUF+2,X
+    STA OF_P            ; 1-based start in INBUF (OF_P/OF_L are free here)
+    LDA TOKBUF+3,X
+    STA OF_L            ; digit count
+    LDA #0
+    STA LM_L
+    STA LM_H
+LMP_DIG:
+    LDX OF_P
+    LDA INBUF-1,X
+    SEC
+    SBC #'0'
+    CMP #10
+    BCS LMP_BAD         ; not a digit (e.g. 2.5)
+    PHA
+    ASL LM_L            ; value * 2
+    ROL LM_H
+    LDA LM_L
+    STA LM_TL
+    LDY LM_H
+    ASL LM_L            ; value * 8
+    ROL LM_H
+    ASL LM_L
+    ROL LM_H
+    LDA LM_L            ; * 8 + * 2 = * 10
+    CLC
+    ADC LM_TL
+    STA LM_L
+    TYA
+    ADC LM_H
+    STA LM_H
+    PLA                 ; + digit
+    CLC
+    ADC LM_L
+    STA LM_L
+    BCC LMP_NX
+    INC LM_H
+LMP_NX:
+    INC OF_P
+    DEC OF_L
+    BNE LMP_DIG
+    JMP OF_PARSE
+LMP_BAD:
+    LDA #M_VALUE
+    JMP PERRM
+
+; LM_ES   C=1 when ES_NROWS has reached the LIMIT (display, measure pass).
+; LM_CHK  C=1 when the count A(lo)/X(hi) has reached the LIMIT.
+LM_ES:
+    LDA ES_NROWS
+    LDX ES_NROWS+1
+LM_CHK:
+    CMP LM_L
+    BNE LMC_NO
+    CPX LM_H
+    BNE LMC_NO
+    SEC
+    RTS
+LMC_NO:
+    CLC
+    RTS
+
+LM_W:    dta c'LIMIT',0
+LM_L:    dta $FF        ; LIMIT n lo ($FFFF = none)
+LM_H:    dta $FF
+LM_TL:   dta 0          ; value * 2 while parsing
+
+; -----------------------------------------------------------------------------
 ; OF_PARSE  Called from PSELECT after the column list: optionally consume
 ;   INTO OUTFILE ( 'name' , TEXT|CSV )
 ; Stores the file name token in OF_TOK and the mode in OF_MODE (1=TEXT, 2=CSV).
@@ -236,6 +325,10 @@ OFQ_RTS:
 ; In TEXT mode it is output as-is.
 ; Input: A = the character to output.  Preserves X, Y.
 OF_OUTCH:
+    LDY OF_ACT                   ; writing to an OUTFILE?  (Y is free here;
+    BEQ OFH_SCR                  ;  the caller's loop uses X)
+    AND #$7F                     ; files get plain text: drop INVERSE()'s bit 7
+OFH_SCR:
     CMP #'"'                     ; is this a double-quote?
     BNE OFH_OUT                  ; no: just output it
     LDA OF_CSV                   ; CSV mode?

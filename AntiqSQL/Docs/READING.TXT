@@ -29,7 +29,7 @@ A SELECT, roughly:
   (ES_*, EX_SETUP for expressions, OB_SETUP for ORDER BY / GROUP BY), then
   scans the .DAT file row by row into READBUF (a join: EJ_RUN in ENGJOIN),
   evaluates WHERE (EW_EVAL in ENGWHERE), projects matching rows into PROJBUF,
-  and flushes PROJBUF to SQLTEMP.DAT (sorted and merged if ORDER BY).  At the
+  and flushes PROJBUF to SQLTEMP.TMP (sorted and merged if ORDER BY).  At the
   end it reads the result file back and prints it (or writes OUTFILE, or
   appends to a table for INSERT ... SELECT).
 
@@ -39,7 +39,7 @@ A SELECT, roughly:
 Three code segments: main code $2800-$4FFF (nearly full), static data
 $5E00-$60FF, and the "third segment" $6100-$97FF where most features live
 (also nearly full).  Work buffers sit between ($5000-$5DFF) and above
-($9800-$BBFF).  Zero page $80-$CA is ours; $D4-$FF belongs to the floating
+($9D00-$BBFF).  Zero page $80-$CA is ours; $D4-$FF belongs to the floating
 point ROM and is destroyed by any FP call.  If you need code room, move
 OBPL/OBPH/MRGBUF up and shrink PRIBUF (ENGORDER.ASM / ENGJOIN.ASM equates)
 and change the guard in ANTIQSQL.ASM; see MEMMAP.TXT.

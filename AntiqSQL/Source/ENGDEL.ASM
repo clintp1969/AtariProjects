@@ -212,11 +212,11 @@ ED_FINISH:
     STA EI_LO
     LDA ED_NH
     STA EI_HI
-    JSR OUTDEC16                 ; print the count as a decimal number
+    JSR ST_NUM                   ; "--- " + the count (ENGPAD.ASM)
     LDA ED_MP
     LDY ED_MP+1
     JSR OUTS                     ; print " rows deleted" or " rows updated"
-    JSR FLUSH                    ; send the output line to the screen
+    JSR ST_END                   ; " ---" and send the line to the screen
     CLC                          ; return C=0 for callers that check the flag
     RTS
 
